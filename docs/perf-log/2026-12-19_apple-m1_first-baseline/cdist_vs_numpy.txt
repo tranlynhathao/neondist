@@ -1,0 +1,4 @@
+m=   1 n=100000 d=768  neondist.cdist    12.77 ms   numpy (GEMM, norms precomputed)    16.40 ms
+m=  16 n=100000 d=768  neondist.cdist   111.41 ms   numpy (GEMM, norms precomputed)    33.90 ms
+m= 256 n=100000 d=768  neondist.cdist  2457.49 ms   numpy (GEMM, norms precomputed)   109.00 ms
+numpy 2.5.5 BLAS: accelerate

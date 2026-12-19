@@ -1,0 +1,14 @@
+# Performance log
+
+One folder per measurement session, named `<date>_<machine>_<what changed>`, holding the raw tool output and a short README: conditions, the numbers that matter, what explains them, and what they do not show.
+
+Rules that keep the log honest:
+
+* Keep the raw output next to every table, and the command that produced it.
+* Record the machine, toolchain and how busy the machine was.
+* Before comparing with another library, check that it ran its SIMD path (`crates/compare/tests/simsimd_caps.rs` does this for SimSIMD).
+* A speed-up claim names the baseline and the dimension, and says why the gap exists.
+
+| session | summary |
+|---|---|
+| [2026-12-19 Apple M1, first baseline](2026-12-19_apple-m1_first-baseline/) | v0.1 kernels before tuning; vs SimSIMD 6.5.16; L1-to-DRAM throughput |
