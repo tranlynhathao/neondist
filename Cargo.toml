@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = ["crates/neondist", "crates/neondist-py", "crates/compare"]
+# `cargo test` / `cargo build` at the root touch only the core library.
+# The Python extension is built with maturin, the comparison benches on demand.
+default-members = ["crates/neondist"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/tranlynhathao/neondist"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+
+[profile.bench]
+codegen-units = 1
+lto = "thin"
+debug = true # symbols for Instruments / perf / flamegraph

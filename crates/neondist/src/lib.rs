@@ -1,0 +1,101 @@
+//! Pure-Rust SIMD kernels for vector distances.
+//!
+//! `neondist` computes inner products, squared Euclidean distances, cosine
+//! distances and Hamming distances between two equal-length vectors, using
+//! hand-written NEON kernels on AArch64 (Apple Silicon, Graviton, Ampere) and
+//! AVX2 + FMA + F16C kernels on x86-64, with a portable scalar fallback.
+//!
+//! The kernel set is chosen once at run time from the CPU's features; see
+//! [`Kernels`] to inspect the choice, force a backend, or compare backends.
+//!
+//! ```
+//! let a = [1.0_f32, 2.0, 3.0, 4.0];
+//! let b = [4.0_f32, 3.0, 2.0, 1.0];
+//! assert_eq!(neondist::dot_f32(&a, &b), 20.0);
+//! assert_eq!(neondist::l2sq_f32(&a, &b), 20.0);
+//!
+//! // Pick the backend explicitly, for example to benchmark against scalar code.
+//! let scalar = neondist::Kernels::scalar();
+//! assert_eq!(scalar.dot_f32(&a, &b), 20.0);
+//! println!("active backend: {}", neondist::Kernels::best().name());
+//! ```
+//!
+//! # Conventions
+//!
+//! * Every function panics if the two slices have different lengths.
+//! * Floating-point kernels accumulate in `f32`; `f16` and `bf16` inputs are
+//!   widened to `f32` exactly before arithmetic. Results can differ from a
+//!   sequential sum in the last bits because SIMD kernels add in a different
+//!   order.
+//! * Integer kernels are exact for any length: lanes are widened to 64 bits
+//!   before they can overflow.
+//! * Cosine distance is `1 - cos(a, b)`, clamped to `[0, 2]`. It is `0` when
+//!   both vectors are zero and `1` when exactly one is.
+
+#![warn(missing_docs)]
+
+mod dispatch;
+mod scalar;
+
+#[cfg(target_arch = "aarch64")]
+mod aarch64;
+#[cfg(target_arch = "x86_64")]
+mod x86_64;
+
+pub use dispatch::Kernels;
+pub use half::{bf16, f16};
+
+/// Builds `1 - ab / (|a| |b|)` from the three accumulated sums.
+#[inline]
+pub(crate) fn cosine_from_parts(ab: f64, aa: f64, bb: f64) -> f32 {
+    if aa == 0.0 && bb == 0.0 {
+        return 0.0;
+    }
+    if aa == 0.0 || bb == 0.0 {
+        return 1.0;
+    }
+    // `clamp` lets NaN through, so NaN inputs give a NaN distance.
+    (1.0 - ab / (aa.sqrt() * bb.sqrt())).clamp(0.0, 2.0) as f32
+}
+
+macro_rules! free_fns {
+    ($( $(#[$doc:meta])* $name:ident($T:ty) -> $R:ty; )*) => {$(
+        $(#[$doc])*
+        ///
+        /// Uses [`Kernels::best`]. Panics if the slices differ in length.
+        #[inline]
+        pub fn $name(a: &[$T], b: &[$T]) -> $R {
+            Kernels::best().$name(a, b)
+        }
+    )*};
+}
+
+free_fns! {
+    /// Inner product of two `f32` vectors.
+    dot_f32(f32) -> f32;
+    /// Squared Euclidean distance between two `f32` vectors.
+    l2sq_f32(f32) -> f32;
+    /// Cosine distance between two `f32` vectors.
+    cosine_f32(f32) -> f32;
+    /// Inner product of two `f16` vectors, accumulated in `f32`.
+    dot_f16(f16) -> f32;
+    /// Squared Euclidean distance between two `f16` vectors, accumulated in `f32`.
+    l2sq_f16(f16) -> f32;
+    /// Cosine distance between two `f16` vectors, accumulated in `f32`.
+    cosine_f16(f16) -> f32;
+    /// Inner product of two `bf16` vectors, accumulated in `f32`.
+    dot_bf16(bf16) -> f32;
+    /// Squared Euclidean distance between two `bf16` vectors, accumulated in `f32`.
+    l2sq_bf16(bf16) -> f32;
+    /// Cosine distance between two `bf16` vectors, accumulated in `f32`.
+    cosine_bf16(bf16) -> f32;
+    /// Exact inner product of two `i8` vectors.
+    dot_i8(i8) -> i64;
+    /// Exact squared Euclidean distance between two `i8` vectors.
+    l2sq_i8(i8) -> u64;
+    /// Cosine distance between two `i8` vectors (sums are exact, the final
+    /// division is done in `f64`).
+    cosine_i8(i8) -> f32;
+    /// Number of differing bits between two bit-packed vectors.
+    hamming_bits(u8) -> u64;
+}

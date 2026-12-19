@@ -1,0 +1,83 @@
+//! Portable reference kernels.
+//!
+//! Floating-point loops add sequentially in `f32`; without fast-math the
+//! compiler cannot reorder them, so they stay scalar and serve as the naive
+//! baseline in benchmarks. Integer loops may be auto-vectorised by LLVM.
+
+use core::slice;
+
+use crate::cosine_from_parts;
+
+/// # Safety
+/// `a` and `b` must be valid for `n` reads.
+unsafe fn pair<'a, T>(a: *const T, b: *const T, n: usize) -> (&'a [T], &'a [T]) {
+    // SAFETY: guaranteed by the caller.
+    unsafe { (slice::from_raw_parts(a, n), slice::from_raw_parts(b, n)) }
+}
+
+pub(crate) unsafe fn dot<T: Copy + Into<f32>>(a: *const T, b: *const T, n: usize) -> f32 {
+    let (a, b) = unsafe { pair(a, b, n) };
+    a.iter()
+        .zip(b)
+        .fold(0.0, |s, (&x, &y)| s + x.into() * y.into())
+}
+
+pub(crate) unsafe fn l2sq<T: Copy + Into<f32>>(a: *const T, b: *const T, n: usize) -> f32 {
+    let (a, b) = unsafe { pair(a, b, n) };
+    a.iter().zip(b).fold(0.0, |s, (&x, &y)| {
+        let d = x.into() - y.into();
+        s + d * d
+    })
+}
+
+pub(crate) unsafe fn cosine<T: Copy + Into<f32>>(a: *const T, b: *const T, n: usize) -> f32 {
+    let (a, b) = unsafe { pair(a, b, n) };
+    let (mut ab, mut aa, mut bb) = (0.0_f32, 0.0_f32, 0.0_f32);
+    for (&x, &y) in a.iter().zip(b) {
+        let (x, y) = (x.into(), y.into());
+        ab += x * y;
+        aa += x * x;
+        bb += y * y;
+    }
+    cosine_from_parts(ab as f64, aa as f64, bb as f64)
+}
+
+pub(crate) unsafe fn dot_i8(a: *const i8, b: *const i8, n: usize) -> i64 {
+    let (a, b) = unsafe { pair(a, b, n) };
+    a.iter().zip(b).map(|(&x, &y)| x as i64 * y as i64).sum()
+}
+
+pub(crate) unsafe fn l2sq_i8(a: *const i8, b: *const i8, n: usize) -> u64 {
+    let (a, b) = unsafe { pair(a, b, n) };
+    a.iter()
+        .zip(b)
+        .map(|(&x, &y)| {
+            let d = (x as i64 - y as i64).unsigned_abs();
+            d * d
+        })
+        .sum()
+}
+
+pub(crate) unsafe fn cosine_i8(a: *const i8, b: *const i8, n: usize) -> f32 {
+    let (a, b) = unsafe { pair(a, b, n) };
+    let (mut ab, mut aa, mut bb) = (0_i64, 0_i64, 0_i64);
+    for (&x, &y) in a.iter().zip(b) {
+        let (x, y) = (x as i64, y as i64);
+        ab += x * y;
+        aa += x * x;
+        bb += y * y;
+    }
+    cosine_from_parts(ab as f64, aa as f64, bb as f64)
+}
+
+pub(crate) unsafe fn hamming_bits(a: *const u8, b: *const u8, n: usize) -> u64 {
+    let (a, b) = unsafe { pair(a, b, n) };
+    let (wa, ra) = a.as_chunks::<8>();
+    let (wb, rb) = b.as_chunks::<8>();
+    let words = wa
+        .iter()
+        .zip(wb)
+        .map(|(x, y)| (u64::from_ne_bytes(*x) ^ u64::from_ne_bytes(*y)).count_ones() as u64);
+    let bytes = ra.iter().zip(rb).map(|(x, y)| (x ^ y).count_ones() as u64);
+    words.sum::<u64>() + bytes.sum::<u64>()
+}

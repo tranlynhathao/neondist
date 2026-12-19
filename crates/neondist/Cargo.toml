@@ -1,0 +1,20 @@
+[package]
+name = "neondist"
+description = "Pure-Rust SIMD kernels for vector distances (f32, f16, bf16, i8, binary), Apple Silicon first"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords = ["simd", "neon", "avx2", "distance", "embedding"]
+categories = ["mathematics", "science", "algorithms"]
+
+[dependencies]
+half = { version = "2", default-features = false }
+
+[dev-dependencies]
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "kernels"
+harness = false
