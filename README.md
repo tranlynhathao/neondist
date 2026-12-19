@@ -4,7 +4,7 @@ SIMD distance kernels for embedding vectors, written in pure Rust, with Apple Si
 
 `neondist` computes inner products, squared Euclidean distances, cosine distances and Hamming distances between vectors of `f32`, `f16`, `bf16`, `i8` and packed bits. Its NEON kernels are written by hand for AArch64 (Apple M-series, Graviton, Ampere), with AVX2 kernels for x86-64 and a scalar fallback everywhere else. The best kernel set is picked at run time. There is no C or C++ toolchain to install and no BLAS to link, and the same code builds both a Rust crate and a Python package.
 
-> **Status: 0.1, experimental.** The API may change. The NEON and scalar kernels are tested on Apple M1. The AVX2 kernels compile and pass lint, but they have not yet run on an x86 CPU; the first CI run on Linux x86-64 will be their first execution.
+> **Status: 0.1, experimental.** The API may change. CI runs the full test suite on every backend on Linux and Windows x86-64 (`avx2`), Linux AArch64 and macOS on Apple Silicon (`neon-dotprod`), and fails when the expected backend is missing. Performance has been measured on Apple M1 only: the AVX2 kernels pass the tests but have not been benchmarked or tuned yet.
 
 ## Kernels
 
@@ -124,7 +124,7 @@ The tests run every kernel of every available backend against an `f64`/`i64` ref
 
 ## Roadmap
 
-1. Run and tune the AVX2 kernels on real x86 hardware; add AVX-512 (VNNI for i8, VPOPCNTDQ for hamming).
+1. Benchmark and tune the AVX2 kernels on x86 hardware; add AVX-512 (VNNI for i8, VPOPCNTDQ for hamming).
 2. Close the open questions in the perf log: unrolling and load pairing on M1, f16 conversion cost, i8 throughput dips.
 3. One-to-many and many-to-many kernels that block for cache instead of looping over pairs.
 4. Compare against NumKong, FAISS and BLAS `sgemv` for the one-to-many case.
