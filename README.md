@@ -4,19 +4,19 @@ SIMD distance kernels for embedding vectors, written in pure Rust, with Apple Si
 
 `neondist` computes inner products, squared Euclidean distances, cosine distances and Hamming distances between vectors of `f32`, `f16`, `bf16`, `i8` and packed bits, one pair at a time or between every row of one matrix and every row of another. Its NEON kernels are written by hand for AArch64 (Apple M-series, Graviton, Ampere), with AVX2 kernels for x86-64 and a scalar fallback everywhere else. The best kernel set is picked at run time. There is no C or C++ toolchain to install and no BLAS to link, and the same code builds both a Rust crate and a Python package.
 
-> **Status: 0.1, experimental.** The API may change. CI runs the full test suite on every backend on Linux and Windows x86-64 (`avx2`), Linux AArch64 and macOS on Apple Silicon (`neon-dotprod`), and fails when the expected backend is missing. Performance has been measured on Apple M1 only: the AVX2 kernels pass the tests but have not been benchmarked or tuned yet.
+> **Status: 0.1, experimental.** The API may change. CI runs the full test suite on every backend on Linux and Windows x86-64 (`avx2`), Linux AArch64 and macOS on Apple Silicon (`neon-fhm`), and fails when the expected backend is missing. Performance has been measured on Apple M1 only: the AVX2 kernels pass the tests but have not been benchmarked or tuned yet.
 
 ## Kernels
 
-| | `scalar` | `neon` | `neon-dotprod` | `avx2` |
-|---|:-:|:-:|:-:|:-:|
-| f32: dot, l2sq, cosine | ✓ | ✓ | ✓ | ✓ |
-| f16: dot, l2sq, cosine | ✓ | ✓ (`fcvtl`) | ✓ | ✓ (F16C) |
-| bf16: dot, l2sq, cosine | ✓ | ✓ | ✓ | ✓ |
-| i8: dot, l2sq, cosine | ✓ | ✓ (`smull`/`sadalp`) | ✓ (`sdot`/`udot`) | ✓ (`vpmaddwd`) |
-| binary: hamming | ✓ | ✓ (`cnt`) | ✓ | ✓ (`vpshufb` popcount) |
+| | `scalar` | `neon` | `neon-dotprod` | `neon-fhm` | `avx2` |
+|---|:-:|:-:|:-:|:-:|:-:|
+| f32: dot, l2sq, cosine | ✓ | ✓ | ✓ | ✓ | ✓ |
+| f16: dot, l2sq, cosine | ✓ | ✓ (`fcvtl`) | ✓ | ✓ (`fmlal` for dot, cosine) | ✓ (F16C) |
+| bf16: dot, l2sq, cosine | ✓ | ✓ | ✓ | ✓ | ✓ |
+| i8: dot, l2sq, cosine | ✓ | ✓ (`smull`/`sadalp`) | ✓ (`sdot`/`udot`) | ✓ | ✓ (`vpmaddwd`) |
+| binary: hamming | ✓ | ✓ (`cnt`) | ✓ | ✓ | ✓ (`vpshufb` popcount) |
 
-`neon-dotprod` needs the ARMv8.2 dot-product extension, which every Apple M-series chip has. `avx2` needs AVX2, FMA and F16C (Intel Haswell and AMD Zen or later).
+`neon-dotprod` needs the ARMv8.2 dot-product extension, which every Apple M-series chip has. `neon-fhm` also needs FEAT_FHM, which every Apple M-series chip has too. Its `fmlal` multiplies f16 values and accumulates in f32 in one instruction, and its results have the same bits as those of `neon-dotprod`. `avx2` needs AVX2, FMA and F16C (Intel Haswell and AMD Zen or later).
 
 Every kernel also has an all-pairs form (`Kernels::*_matrix`, e.g. `dot_f32_matrix`) that compares every row of one matrix with every row of another. It shares each query's loads across four rows and keeps blocks of rows in the L1 cache, and every cell has the same bits as the pairwise kernel on that pair. On AVX2 the i8 and Hamming forms still call the pairwise kernels four times.
 
@@ -46,7 +46,7 @@ let mut out = vec![0.0_f32; 4 * 1000];
 neondist::l2sq_f32_matrix(&queries, &rows, 768, &mut out);
 
 // Inspect or choose the backend.
-println!("{}", neondist::Kernels::best().name());       // e.g. "neon-dotprod"
+println!("{}", neondist::Kernels::best().name());       // e.g. "neon-fhm"
 let scalar = neondist::Kernels::scalar();               // for comparisons
 ```
 
@@ -71,7 +71,7 @@ q = np.random.rand(1, 768).astype(np.float32)
 y = np.random.rand(100_000, 768).astype(np.float32)
 d = neondist.cdist(q, y, metric="l2sq")   # (1, 100000) float32, all cores, GIL released
 
-neondist.backend()                         # 'neon-dotprod'
+neondist.backend()                         # 'neon-fhm'
 ```
 
 `cdist` runs the all-pairs kernels on all cores and returns, in every cell, the same bits as the pairwise function. On the M1, for squared Euclidean distance at 768 dimensions against 100,000 rows, it took 6.5 ms for one query and 12.5 ms for 16, against 9.4 ms and 13.8 ms for NumPy with Accelerate (`‖x‖² + ‖y‖² - 2·x·yᵀ`). For many float32 queries a BLAS matrix product is faster: 54.6 ms against 241.8 ms for 256 queries ([measurements](docs/perf-log/2026-12-20_apple-m1_matrix/)).
@@ -80,7 +80,7 @@ neondist.backend()                         # 'neon-dotprod'
 
 ## Behaviour
 
-* **Dispatch.** `Kernels::best()` checks CPU features once, caches the fastest backend, and the free functions use it. Set `NEONDIST_BACKEND=scalar` (or `neon`, `neon-dotprod`, `avx2`) before the first call to force a backend.
+* **Dispatch.** `Kernels::best()` checks CPU features once, caches the fastest backend, and the free functions use it. Set `NEONDIST_BACKEND=scalar` (or `neon`, `neon-dotprod`, `neon-fhm`, `avx2`) before the first call to force a backend.
 * **Floating point.** Kernels accumulate in `f32`; `f16` and `bf16` inputs are widened to `f32` exactly first. SIMD kernels add in a different order from a sequential loop, so the last bits can differ from it. Measured on the M1, the worst f32 dot-product error over 20 random trials stayed below one f32 epsilon of Σ|a·b| up to 1536 dimensions and reached 20 epsilon for a million positive terms; a sequential f32 loop reached 1440. Libraries that accumulate f32 in f64, such as NumKong, are more accurate on very long vectors ([measurements](docs/perf-log/2026-12-20_apple-m1_vs-numkong/)).
 * **Integers.** Narrow SIMD lanes are flushed into a 64-bit total long before any can overflow (every 65,536 elements for `i8`, every 32,768 bytes for NEON Hamming), so `dot_i8`, `l2sq_i8` and `hamming_bits` are exact for any length.
 * **Cosine.** `1 - cos(a, b)` clamped to `[0, 2]`; `0` when both vectors are zero, `1` when exactly one is, NaN if an input contains NaN.
@@ -102,24 +102,25 @@ SimSIMD 6.5.16 runs a single FMA dependency chain in its NEON f32 kernels, while
 
 Against NumKong 7.8.7, SimSIMD's successor, neondist was faster in every kernel at 768 and 1536 dimensions in two runs, but those runs were on a heavily loaded M1, so only the ordering is reported until an idle run replaces them. Part of the f32 gap is a trade: NumKong accumulates f32 in f64. For f16, bf16, i8 and Hamming neondist was faster with equal or lower error, and its 64-bit integer results stay exact on vectors long enough to overflow NumKong's 32-bit ones ([measurements](docs/perf-log/2026-12-20_apple-m1_vs-numkong/)).
 
-The all-pairs kernels were timed on one thread against NumKong's packed-matrix kernels, at 768 dimensions (128 bytes for Hamming). The M1 was busy, so every candidate ran once per round, in rotating order, and the table gives the median of 25 rounds in Gelem/s. NumKong's one-time packing of the rows is not counted ([measurements](docs/perf-log/2026-12-20_apple-m1_matrix/)).
+The all-pairs kernels were timed on one thread against NumKong's packed-matrix kernels, at 768 dimensions (128 bytes for Hamming). Every candidate ran once per round, in rotating order, and the table gives the median of 25 rounds in Gelem/s. NumKong's one-time packing of the rows is not counted ([measurements](docs/perf-log/2026-12-20_apple-m1_f16-fmlal/), [method](docs/perf-log/2026-12-20_apple-m1_matrix/)).
 
 | kernel | 1 query × 20,000 rows: neondist | NumKong | 32 queries × 4096 rows: neondist | NumKong |
 |---|---:|---:|---:|---:|
-| f32 dot | 10.3 | 3.7 | 16.4 | 7.4 |
-| f32 cosine | 9.0 | 3.7 | 16.3 | 9.5 |
-| f16 dot | 17.0 | 18.1 | 19.7 | 22.6 |
-| bf16 dot | 16.7 | 16.1 | 15.7 | 17.1 |
-| i8 dot | 44.6 | 49.1 | 81.5 | 86.0 |
-| Hamming | 30.1 | 28.2 | 41.9 | 40.1 |
+| f32 dot | 10.6 | 3.8 | 23.2 | 10.5 |
+| f32 cosine | 11.2 | 4.3 | 18.4 | 10.7 |
+| f16 dot | 21.9 | 17.9 | 40.7 | 25.0 |
+| bf16 dot | 18.3 | 17.3 | 21.2 | 22.7 |
+| i8 dot | 53.2 | 52.3 | 96.4 | 103.4 |
+| Hamming | 44.0 | 42.4 | 42.4 | 40.7 |
 
-NumKong leads in f16 dot by 6 to 19%. It reported the FMLAL instruction, which multiplies f16 and accumulates in f32 in one step, and that probably explains its lead. In bf16 and i8 the two libraries are within 10% of each other in either direction, and in Hamming neondist leads by 5 to 9%. The f32 rows trade speed against accuracy, as above.
+neondist leads in f16 dot by 23 to 63% and in Hamming by 4 to 9%. NumKong leads in bf16 and i8 by 2 to 7%, except on the shape that streams from DRAM. The f32 rows trade speed against accuracy, as above.
 
 Reproduce with:
 
 ```bash
 cargo bench -p neondist                                  # every backend, every kernel
 cargo run --release -p neondist-compare --example matrix_ab   # all-pairs against NumKong, interleaved rounds
+cargo run --release --example backends                   # every backend of this CPU against the others, interleaved
 cargo bench -p neondist-compare --bench vs_simsimd       # against SimSIMD (builds its C code)
 cargo bench -p neondist-compare --bench vs_numkong       # against NumKong (builds its C code)
 cargo run --release -p neondist-compare --example accuracy   # rounding error and integer limits vs NumKong
@@ -166,7 +167,7 @@ cd fuzz && cargo +nightly fuzz run matrix -- -max_total_time=300
 ## Roadmap
 
 1. Benchmark and tune the AVX2 kernels on x86 hardware, with four-row AVX2 kernels for i8 and Hamming; add AVX-512 (VNNI for i8, VPOPCNTDQ for hamming).
-2. f16 kernels with `FMLAL` where FEAT_FHM exists, and i8 tiles of several queries, for the all-pairs cases where NumKong leads.
+2. i8 tiles of several queries and faster bf16 widening, for the all-pairs cases where NumKong leads.
 3. An f32 mode that accumulates in f64, to reach NumKong's accuracy on long vectors without its speed cost.
 4. Close the open questions in the perf log: unrolling and load pairing on M1, f16 conversion cost, i8 throughput dips, and why four row streams from DRAM are slower than two.
 5. Compare against FAISS and BLAS `sgemv` for the one-to-many case.
