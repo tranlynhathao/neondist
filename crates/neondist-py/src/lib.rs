@@ -112,27 +112,66 @@ impl Metric {
     }
 }
 
+/// What float32 sums accumulate in.
+#[derive(Clone, Copy, PartialEq)]
+enum Acc {
+    F32,
+    F64,
+}
+
+impl Acc {
+    fn parse(name: &str) -> PyResult<Self> {
+        match name {
+            "f32" | "float32" => Ok(Acc::F32),
+            "f64" | "float64" => Ok(Acc::F64),
+            _ => Err(PyValueError::new_err(format!(
+                "unknown accumulator {name:?}; expected 'f32' or 'f64'"
+            ))),
+        }
+    }
+
+    /// Refuses `f64` for inputs that have only one mode.
+    fn only_f32(self, dtype: &str) -> PyResult<()> {
+        match self {
+            Acc::F32 => Ok(()),
+            Acc::F64 => Err(PyTypeError::new_err(format!(
+                "accumulate='f64' applies to float32 arrays, not {dtype}"
+            ))),
+        }
+    }
+}
+
 fn unsupported(metric: &str, dtype: &str) -> PyErr {
     PyTypeError::new_err(format!(
         "metric {metric:?} is not defined for {dtype} arrays"
     ))
 }
 
-fn pair(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>, metric: &str) -> PyResult<Scalar> {
+fn pair(
+    a: &Bound<'_, PyAny>,
+    b: &Bound<'_, PyAny>,
+    metric: &str,
+    accumulate: &str,
+) -> PyResult<Scalar> {
     let m = Metric::parse(metric)?;
+    let acc = Acc::parse(accumulate)?;
     let k = Kernels::best();
     Ok(match (vector(a)?, vector(b)?) {
         (Vector::F32(x), Vector::F32(y)) => {
             let (x, y) = (contiguous(x.as_slice())?, contiguous(y.as_slice())?);
             same_len(x, y)?;
-            Scalar::Float(match m {
-                Metric::Dot => k.dot_f32(x, y),
-                Metric::L2sq => k.l2sq_f32(x, y),
-                Metric::Cosine => k.cosine_f32(x, y),
-                Metric::Hamming => return Err(unsupported(metric, "float32")),
-            } as f64)
+            Scalar::Float(match (m, acc) {
+                (Metric::Dot, Acc::F32) => k.dot_f32(x, y) as f64,
+                (Metric::L2sq, Acc::F32) => k.l2sq_f32(x, y) as f64,
+                (Metric::Cosine, Acc::F32) => k.cosine_f32(x, y) as f64,
+                (Metric::Dot, Acc::F64) => k.dot_f32_f64(x, y),
+                (Metric::L2sq, Acc::F64) => k.l2sq_f32_f64(x, y),
+                (Metric::Cosine, Acc::F64) => k.cosine_f32_f64(x, y),
+                (Metric::Hamming, _) => return Err(unsupported(metric, "float32")),
+            })
         }
         (Vector::F16(x), Vector::F16(y)) => {
+            acc.only_f32("float16")?;
             let (x, y) = (contiguous(x.as_slice())?, contiguous(y.as_slice())?);
             same_len(x, y)?;
             Scalar::Float(match m {
@@ -143,6 +182,7 @@ fn pair(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>, metric: &str) -> PyResult<Sc
             } as f64)
         }
         (Vector::I8(x), Vector::I8(y)) => {
+            acc.only_f32("int8")?;
             let (x, y) = (contiguous(x.as_slice())?, contiguous(y.as_slice())?);
             same_len(x, y)?;
             match m {
@@ -153,6 +193,7 @@ fn pair(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>, metric: &str) -> PyResult<Sc
             }
         }
         (Vector::U8(x), Vector::U8(y)) => {
+            acc.only_f32("uint8")?;
             let (x, y) = (contiguous(x.as_slice())?, contiguous(y.as_slice())?);
             same_len(x, y)?;
             match m {
@@ -165,27 +206,36 @@ fn pair(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>, metric: &str) -> PyResult<Sc
 }
 
 /// Inner product of two 1-D arrays (float32, float16 or int8).
+///
+/// `accumulate="f64"` sums float32 inputs in float64.
 #[pyfunction]
-fn dot(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<Scalar> {
-    pair(a, b, "dot")
+#[pyo3(signature = (a, b, *, accumulate = "f32"))]
+fn dot(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>, accumulate: &str) -> PyResult<Scalar> {
+    pair(a, b, "dot", accumulate)
 }
 
 /// Squared Euclidean distance between two 1-D arrays (float32, float16 or int8).
+///
+/// `accumulate="f64"` sums float32 inputs in float64.
 #[pyfunction]
-fn l2sq(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<Scalar> {
-    pair(a, b, "l2sq")
+#[pyo3(signature = (a, b, *, accumulate = "f32"))]
+fn l2sq(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>, accumulate: &str) -> PyResult<Scalar> {
+    pair(a, b, "l2sq", accumulate)
 }
 
 /// Cosine distance `1 - cos(a, b)` between two 1-D arrays (float32, float16 or int8).
+///
+/// `accumulate="f64"` sums float32 inputs in float64.
 #[pyfunction]
-fn cosine(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<Scalar> {
-    pair(a, b, "cosine")
+#[pyo3(signature = (a, b, *, accumulate = "f32"))]
+fn cosine(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>, accumulate: &str) -> PyResult<Scalar> {
+    pair(a, b, "cosine", accumulate)
 }
 
 /// Number of differing bits between two bit-packed uint8 arrays.
 #[pyfunction]
 fn hamming(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<Scalar> {
-    pair(a, b, "hamming")
+    pair(a, b, "hamming", "f32")
 }
 
 /// Fills `out[i * n + j]` with the result for row `i` of `x` and row `j` of
@@ -298,19 +348,53 @@ where
 /// All-pairs distances between the rows of two 2-D arrays of the same dtype.
 ///
 /// Returns an (m, n) array: float32 for float inputs and int8 cosine,
-/// int64 for int8 dot / l2sq and uint8 hamming. Uses the library's blocked
-/// all-pairs kernels; each cell equals the pairwise function on that pair.
+/// float64 for float32 inputs with `accumulate="f64"`, int64 for int8 dot /
+/// l2sq and uint8 hamming. Uses the library's blocked all-pairs kernels; each
+/// cell equals the pairwise function on that pair.
 #[pyfunction]
-#[pyo3(signature = (x, y, metric = "l2sq"))]
+#[pyo3(signature = (x, y, metric = "l2sq", *, accumulate = "f32"))]
 fn cdist<'py>(
     py: Python<'py>,
     x: &Bound<'py, PyAny>,
     y: &Bound<'py, PyAny>,
     metric: &str,
+    accumulate: &str,
 ) -> PyResult<Bound<'py, PyAny>> {
     let m = Metric::parse(metric)?;
+    let acc = Acc::parse(accumulate)?;
     let k = Kernels::best();
-    match (matrix(x)?, matrix(y)?) {
+    let (x, y) = (matrix(x)?, matrix(y)?);
+    match &x {
+        Matrix::F32(_) => {}
+        Matrix::F16(_) => acc.only_f32("float16")?,
+        Matrix::I8(_) => acc.only_f32("int8")?,
+        Matrix::U8(_) => acc.only_f32("uint8")?,
+    }
+    match (x, y) {
+        (Matrix::F32(x), Matrix::F32(y)) if acc == Acc::F64 => match m {
+            Metric::Dot => cdist_typed(
+                py,
+                &x,
+                &y,
+                |a, b, d, o| k.dot_f32_f64_matrix(a, b, d, o),
+                |a, b| k.dot_f32_f64(a, b),
+            ),
+            Metric::L2sq => cdist_typed(
+                py,
+                &x,
+                &y,
+                |a, b, d, o| k.l2sq_f32_f64_matrix(a, b, d, o),
+                |a, b| k.l2sq_f32_f64(a, b),
+            ),
+            Metric::Cosine => cdist_typed(
+                py,
+                &x,
+                &y,
+                |a, b, d, o| k.cosine_f32_f64_matrix(a, b, d, o),
+                |a, b| k.cosine_f32_f64(a, b),
+            ),
+            Metric::Hamming => Err(unsupported(metric, "float32")),
+        },
         (Matrix::F32(x), Matrix::F32(y)) => match m {
             Metric::Dot => cdist_typed(
                 py,

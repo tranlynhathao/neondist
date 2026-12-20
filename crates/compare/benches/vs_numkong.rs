@@ -4,7 +4,8 @@
 //!
 //! NumKong picks its own kernels at run time and widens some results
 //! (f32 dot and cosine return `f64`, accumulated in `f64`); this measures the
-//! libraries as a user would call them, not the bare loops.
+//! libraries as a user would call them, not the bare loops. The `f32-*-f64`
+//! groups compare with neondist's kernels that also accumulate in `f64`.
 
 use std::hint::black_box;
 use std::time::Duration;
@@ -117,6 +118,33 @@ fn compare(c: &mut Criterion) {
         reals,
         same_f32,
         cosine_f32,
+        <f32 as Angular>::angular
+    );
+    pair!(
+        c,
+        "f32-dot-f64",
+        DIMS,
+        reals,
+        same_f32,
+        dot_f32_f64,
+        <f32 as Dot>::dot
+    );
+    pair!(
+        c,
+        "f32-l2sq-f64",
+        DIMS,
+        reals,
+        same_f32,
+        l2sq_f32_f64,
+        <f32 as Euclidean>::sqeuclidean
+    );
+    pair!(
+        c,
+        "f32-cosine-f64",
+        DIMS,
+        reals,
+        same_f32,
+        cosine_f32_f64,
         <f32 as Angular>::angular
     );
     pair!(

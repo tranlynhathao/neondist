@@ -8,7 +8,7 @@ use core::slice;
 
 use half::{bf16, f16};
 
-use crate::cosine_from_parts;
+use crate::{cosine_from_parts, cosine_from_parts_f64};
 
 /// # Safety
 /// `a` and `b` must be valid for `n` reads.
@@ -84,7 +84,46 @@ pub(crate) unsafe fn hamming_bits(a: *const u8, b: *const u8, n: usize) -> u64 {
     words.sum::<u64>() + bytes.sum::<u64>()
 }
 
+/// # Safety
+/// `a` and `b` must be valid for `n` reads.
+pub(crate) unsafe fn dot_f32_f64(a: *const f32, b: *const f32, n: usize) -> f64 {
+    let (a, b) = unsafe { pair(a, b, n) };
+    // The product of two f32 values is exact in f64, so each step rounds
+    // once. Not `sum()`, which starts from -0.0: the SIMD kernels start from
+    // +0.0, and an all-zero sum must have the same sign on every backend.
+    a.iter()
+        .zip(b)
+        .fold(0.0, |s, (&x, &y)| s + x as f64 * y as f64)
+}
+
+/// # Safety
+/// `a` and `b` must be valid for `n` reads.
+pub(crate) unsafe fn l2sq_f32_f64(a: *const f32, b: *const f32, n: usize) -> f64 {
+    let (a, b) = unsafe { pair(a, b, n) };
+    a.iter().zip(b).fold(0.0, |s, (&x, &y)| {
+        let d = x as f64 - y as f64;
+        s + d * d
+    })
+}
+
+/// # Safety
+/// `a` and `b` must be valid for `n` reads.
+pub(crate) unsafe fn cosine_f32_f64(a: *const f32, b: *const f32, n: usize) -> f64 {
+    let (a, b) = unsafe { pair(a, b, n) };
+    let (mut ab, mut aa, mut bb) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for (&x, &y) in a.iter().zip(b) {
+        let (x, y) = (x as f64, y as f64);
+        ab += x * y;
+        aa += x * x;
+        bb += y * y;
+    }
+    cosine_from_parts_f64(ab, aa, bb)
+}
+
 x4_by_pairs! {
+    dot_f32_f64_x4(f32) -> f64 = dot_f32_f64;
+    l2sq_f32_f64_x4(f32) -> f64 = l2sq_f32_f64;
+    cosine_f32_f64_x4(f32) -> f64 = cosine_f32_f64;
     dot_f32_x4(f32) -> f32 = dot::<f32>;
     l2sq_f32_x4(f32) -> f32 = l2sq::<f32>;
     cosine_f32_x4(f32) -> f32 = cosine::<f32>;

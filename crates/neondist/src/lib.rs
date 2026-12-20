@@ -37,6 +37,10 @@
 //!   widened to `f32` exactly before arithmetic. Results can differ from a
 //!   sequential sum in the last bits because SIMD kernels add in a different
 //!   order.
+//! * The `*_f32_f64` kernels widen `f32` inputs to `f64` and accumulate in
+//!   `f64`. A product of two `f32` values is exact in `f64` and no finite
+//!   input can overflow, so their error is that of an `f64` sum: use them for
+//!   long vectors or sums with heavy cancellation.
 //! * Integer kernels are exact for any length: lanes are widened to 64 bits
 //!   before they can overflow.
 //! * Cosine distance is `1 - cos(a, b)`, clamped to `[0, 2]`. It is `0` when
@@ -69,10 +73,16 @@ pub use half::{bf16, f16};
 /// Builds `1 - ab / (|a| |b|)` from the three accumulated sums.
 #[inline]
 pub(crate) fn cosine_from_parts(ab: f64, aa: f64, bb: f64) -> f32 {
+    cosine_from_parts_f64(ab, aa, bb) as f32
+}
+
+/// [`cosine_from_parts`] without the final rounding to `f32`.
+#[inline]
+pub(crate) fn cosine_from_parts_f64(ab: f64, aa: f64, bb: f64) -> f64 {
     // A NaN input makes `ab` NaN. Test it first: the zero-norm cases below
     // would otherwise return 1 when the other vector is zero.
     if ab.is_nan() || aa.is_nan() || bb.is_nan() {
-        return f32::NAN;
+        return f64::NAN;
     }
     if aa == 0.0 && bb == 0.0 {
         return 0.0;
@@ -80,7 +90,7 @@ pub(crate) fn cosine_from_parts(ab: f64, aa: f64, bb: f64) -> f32 {
     if aa == 0.0 || bb == 0.0 {
         return 1.0;
     }
-    (1.0 - ab / (aa.sqrt() * bb.sqrt())).clamp(0.0, 2.0) as f32
+    (1.0 - ab / (aa.sqrt() * bb.sqrt())).clamp(0.0, 2.0)
 }
 
 macro_rules! free_fns {
@@ -123,6 +133,12 @@ free_fns! {
     cosine_i8(i8) -> f32;
     /// Number of differing bits between two bit-packed vectors.
     hamming_bits(u8) -> u64;
+    /// Inner product of two `f32` vectors, accumulated in `f64`.
+    dot_f32_f64(f32) -> f64;
+    /// Squared Euclidean distance between two `f32` vectors, accumulated in `f64`.
+    l2sq_f32_f64(f32) -> f64;
+    /// Cosine distance between two `f32` vectors, accumulated in `f64`.
+    cosine_f32_f64(f32) -> f64;
 }
 
 macro_rules! free_matrix_fns {
@@ -165,4 +181,10 @@ free_matrix_fns! {
     /// Hamming distances between every row of `a` and every row of `b`
     /// (bit-packed, `dim` in bytes).
     hamming_bits_matrix(u8) -> u64;
+    /// Inner products between every row of `a` and every row of `b` (`f32`, accumulated in `f64`).
+    dot_f32_f64_matrix(f32) -> f64;
+    /// Squared Euclidean distances between every row of `a` and every row of `b` (`f32`, accumulated in `f64`).
+    l2sq_f32_f64_matrix(f32) -> f64;
+    /// Cosine distances between every row of `a` and every row of `b` (`f32`, accumulated in `f64`).
+    cosine_f32_f64_matrix(f32) -> f64;
 }

@@ -87,15 +87,20 @@ fn float_table(positive: bool) {
         }
     );
     println!(
-        "{:>9} | {:>22} | {:>22} | {:>22}",
+        "{:>9} | {:>22} | {:>22} | {:>22} | {:>22}",
         "n",
         format!("neondist-{}", k.name()),
+        "neondist f64 sum",
         "numkong",
         "plain f32 loop"
     );
     for n in SIZES {
-        let (mut ours, mut theirs, mut naive) =
-            (Worst::default(), Worst::default(), Worst::default());
+        let (mut ours, mut wide, mut theirs, mut naive) = (
+            Worst::default(),
+            Worst::default(),
+            Worst::default(),
+            Worst::default(),
+        );
         for t in 0..TRIALS {
             let mut r = Rng(0x9e37_79b9 ^ (n as u64) ^ (t << 32));
             let draw = |r: &mut Rng| {
@@ -108,6 +113,7 @@ fn float_table(positive: bool) {
             let b64: Vec<f64> = b.iter().map(|&x| x as f64).collect();
             let (exact, abs) = reference(&a64, &b64);
             ours.add(k.dot_f32(&a, &b) as f64, exact, abs);
+            wide.add(k.dot_f32_f64(&a, &b), exact, abs);
             theirs.add(<f32 as Dot>::dot(&a, &b).unwrap(), exact, abs);
             naive.add(naive_f32(&a, &b) as f64, exact, abs);
         }
@@ -119,8 +125,9 @@ fn float_table(positive: bool) {
             }
         };
         println!(
-            "{n:>9} | {:>22} | {:>22} | {:>22}",
+            "{n:>9} | {:>22} | {:>22} | {:>22} | {:>22}",
             cell(&ours),
+            cell(&wide),
             cell(&theirs),
             cell(&naive)
         );

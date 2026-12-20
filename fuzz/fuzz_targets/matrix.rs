@@ -7,7 +7,8 @@
 //! own allocation exactly, so a four-row kernel that reads past the last row
 //! fails here.
 //!
-//! Input layout: byte 0 selects the element type; byte 1 is the row length
+//! Input layout: byte 0 selects the element type (and, for `f32`, the
+//! accumulator); byte 1 is the row length
 //! minus one; the remaining bytes are split in two halves that decode to the
 //! rows of `a` and `b` (any partial row is dropped).
 
@@ -43,6 +44,10 @@ fn same_f32(x: f32, y: f32) -> bool {
     x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan())
 }
 
+fn same_f64(x: f64, y: f64) -> bool {
+    x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan())
+}
+
 /// The rows of `bytes` decoded `N` bytes per element, in an allocation of
 /// exactly their size.
 fn rows<T, const N: usize>(bytes: &[u8], dim: usize, decode: fn([u8; N]) -> T) -> Box<[T]> {
@@ -65,7 +70,7 @@ fuzz_target!(|data: &[u8]| {
     };
     let dim = dim as usize + 1;
     let halves = rest.split_at(rest.len() / 2);
-    match kind % 5 {
+    match kind % 6 {
         0 => floats!(
             halves,
             dim,
@@ -76,6 +81,28 @@ fuzz_target!(|data: &[u8]| {
             l2sq_f32_matrix / l2sq_f32,
             cosine_f32_matrix / cosine_f32
         ),
+        5 => {
+            let a = rows::<f32, 4>(halves.0, dim, f32::from_le_bytes);
+            let b = rows::<f32, 4>(halves.1, dim, f32::from_le_bytes);
+            check(
+                (&a, &b, dim),
+                Kernels::dot_f32_f64_matrix,
+                Kernels::dot_f32_f64,
+                same_f64,
+            );
+            check(
+                (&a, &b, dim),
+                Kernels::l2sq_f32_f64_matrix,
+                Kernels::l2sq_f32_f64,
+                same_f64,
+            );
+            check(
+                (&a, &b, dim),
+                Kernels::cosine_f32_f64_matrix,
+                Kernels::cosine_f32_f64,
+                same_f64,
+            );
+        }
         1 => floats!(
             halves,
             dim,

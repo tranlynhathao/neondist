@@ -10,17 +10,19 @@
 //! All candidates run on one thread. NumKong packs `b` once, before timing;
 //! its f32 kernels accumulate in f64 and return f64, its Euclidean kernel
 //! returns the square root, and its i8 results are 32-bit. Before timing,
-//! each case checks that the candidates agree.
+//! each case checks that the candidates agree. The `f32-*-f64` cases compare
+//! at equal accuracy: neondist's kernels that accumulate f32 in f64, all-pairs
+//! and once per pair, against NumKong's pairwise and packed kernels.
 //!
 //! ```text
-//! cargo run --release -p neondist-compare --example matrix_ab [rounds]
+//! cargo run --release -p neondist-compare --example matrix_ab [rounds] [floats|wide|integers]
 //! ```
 
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
 use neondist::Kernels;
-use numkong::{Angulars, Dots, Euclideans, Hammings};
+use numkong::{Angular, Angulars, Dot, Dots, Euclidean, Euclideans, Hammings};
 
 const DIM: usize = 768;
 const BITS_BYTES: usize = 128;
@@ -338,6 +340,139 @@ fn floats(rounds: usize) {
     }
 }
 
+/// f32 accumulated in f64: neondist all-pairs and pairwise against NumKong
+/// pairwise and packed.
+fn wide(rounds: usize) {
+    let k = Kernels::best();
+    for (m, n) in SHAPES {
+        let a = reals(m * DIM, 1);
+        let b = reals(n * DIM, 2);
+        let packed = pack(&b, n, DIM);
+        let shape = (m, n, DIM, DIM * 4);
+        let el = m * n * DIM;
+        let mut ours = vec![0.0_f64; m * n];
+        let mut theirs = vec![0.0_f64; m * n];
+        let close = |case: &str, ours: &[f64], theirs: &[f64], tol: f64| {
+            let worst = ours
+                .iter()
+                .zip(theirs)
+                .map(|(x, y)| (x - y).abs())
+                .fold(0.0, f64::max);
+            assert!(
+                worst < tol,
+                "{case}: neondist and NumKong differ by {worst}"
+            );
+        };
+
+        k.dot_f32_f64_matrix(&a, &b, DIM, &mut ours);
+        nk!(<f32 as Dots>::dots_packed, a, packed, theirs, shape);
+        close("f32 dot f64", &ours, &theirs, 1e-9);
+        let (mut o1, mut o2, mut o3) = (ours.clone(), ours.clone(), theirs.clone());
+        let mut o0 = ours.clone();
+        race(
+            &format!("f32-dot-f64/{m}x{n}x{DIM}"),
+            el,
+            rounds,
+            vec![
+                (
+                    "neondist matrix",
+                    Box::new(|| k.dot_f32_f64_matrix(black_box(&a), black_box(&b), DIM, &mut o0)),
+                ),
+                (
+                    "neondist pairwise",
+                    Box::new(|| pairwise(&a, &b, DIM, &mut o1, |x, y| k.dot_f32_f64(x, y))),
+                ),
+                (
+                    "numkong pairwise",
+                    Box::new(|| {
+                        pairwise(&a, &b, DIM, &mut o2, |x, y| {
+                            <f32 as Dot>::dot(x, y).unwrap_or(f64::NAN)
+                        })
+                    }),
+                ),
+                (
+                    "numkong packed",
+                    Box::new(|| nk!(<f32 as Dots>::dots_packed, black_box(&a), packed, o3, shape)),
+                ),
+            ],
+        );
+
+        k.l2sq_f32_f64_matrix(&a, &b, DIM, &mut ours);
+        pairwise(&a, &b, DIM, &mut theirs, |x, y| {
+            <f32 as Euclidean>::sqeuclidean(x, y).unwrap_or(f64::NAN)
+        });
+        close("f32 l2sq f64", &ours, &theirs, 1e-9);
+        let (mut o1, mut o2) = (ours.clone(), theirs.clone());
+        let mut o0 = ours.clone();
+        race(
+            &format!("f32-l2sq-f64/{m}x{n}x{DIM}"),
+            el,
+            rounds,
+            vec![
+                (
+                    "neondist matrix",
+                    Box::new(|| k.l2sq_f32_f64_matrix(black_box(&a), black_box(&b), DIM, &mut o0)),
+                ),
+                (
+                    "neondist pairwise",
+                    Box::new(|| pairwise(&a, &b, DIM, &mut o1, |x, y| k.l2sq_f32_f64(x, y))),
+                ),
+                (
+                    "numkong pairwise",
+                    Box::new(|| {
+                        pairwise(&a, &b, DIM, &mut o2, |x, y| {
+                            <f32 as Euclidean>::sqeuclidean(x, y).unwrap_or(f64::NAN)
+                        })
+                    }),
+                ),
+            ],
+        );
+
+        k.cosine_f32_f64_matrix(&a, &b, DIM, &mut ours);
+        nk!(<f32 as Angulars>::angulars_packed, a, packed, theirs, shape);
+        close("f32 cosine f64", &ours, &theirs, 1e-9);
+        let (mut o1, mut o2, mut o3) = (ours.clone(), ours.clone(), theirs.clone());
+        let mut o0 = ours.clone();
+        race(
+            &format!("f32-cosine-f64/{m}x{n}x{DIM}"),
+            el,
+            rounds,
+            vec![
+                (
+                    "neondist matrix",
+                    Box::new(|| {
+                        k.cosine_f32_f64_matrix(black_box(&a), black_box(&b), DIM, &mut o0)
+                    }),
+                ),
+                (
+                    "neondist pairwise",
+                    Box::new(|| pairwise(&a, &b, DIM, &mut o1, |x, y| k.cosine_f32_f64(x, y))),
+                ),
+                (
+                    "numkong pairwise",
+                    Box::new(|| {
+                        pairwise(&a, &b, DIM, &mut o2, |x, y| {
+                            <f32 as Angular>::angular(x, y).unwrap_or(f64::NAN)
+                        })
+                    }),
+                ),
+                (
+                    "numkong angular",
+                    Box::new(|| {
+                        nk!(
+                            <f32 as Angulars>::angulars_packed,
+                            black_box(&a),
+                            packed,
+                            o3,
+                            shape
+                        )
+                    }),
+                ),
+            ],
+        );
+    }
+}
+
 /// i8 dot and bit Hamming; both must match exactly.
 fn integers(rounds: usize) {
     let k = Kernels::best();
@@ -480,7 +615,16 @@ fn main() {
         "{:<28} {:<20} {:>13}  {:>22}  {:>14}  {:>6}",
         "case", "candidate", "median", "25%..75%", "throughput", "vs 1st"
     );
-    floats(rounds);
-    integers(rounds);
+    let only = std::env::args().nth(2);
+    let run = |name: &str| only.as_deref().is_none_or(|o| o == name);
+    if run("floats") {
+        floats(rounds);
+    }
+    if run("wide") {
+        wide(rounds);
+    }
+    if run("integers") {
+        integers(rounds);
+    }
     println!("load after: {}", load());
 }

@@ -8,8 +8,8 @@ use core::arch::x86_64::*;
 
 use half::{bf16, f16};
 
-use crate::cosine_from_parts;
 use crate::dispatch::Kernels;
+use crate::{cosine_from_parts, cosine_from_parts_f64};
 
 /// Elements processed between flushes of 32-bit integer lanes.
 const CHUNK: usize = 1 << 16;
@@ -483,10 +483,132 @@ float_kernels_x4!(bf16, load_bf16, dot_bf16_x4, l2sq_bf16_x4, cosine_bf16_x4);
 // i8 and binary: four calls to the pairwise kernels until dedicated AVX2
 // kernels are written and measured.
 x4_by_pairs! {
+    dot_f32_f64_x4(f32) -> f64 = dot_f32_f64;
+    l2sq_f32_f64_x4(f32) -> f64 = l2sq_f32_f64;
+    cosine_f32_f64_x4(f32) -> f64 = cosine_f32_f64;
     dot_i8_x4(i8) -> i64 = dot_i8;
     l2sq_i8_x4(i8) -> u64 = l2sq_i8;
     cosine_i8_x4(i8) -> f32 = cosine_i8;
     hamming_bits_x4(u8) -> u64 = hamming_bits;
+}
+
+// ------------------------------------------------- f32 accumulated in f64
+//
+// Four f32 lanes at a time are widened to f64 (VCVTPS2PD) and summed in eight
+// f64x4 accumulators. A product of two f32 values is exact in f64, so every
+// FMA rounds once, in f64.
+
+#[inline]
+#[target_feature(enable = "avx2,fma,f16c")]
+fn hsum_pd(v: __m256d) -> f64 {
+    let s = _mm_add_pd(_mm256_castpd256_pd128(v), _mm256_extractf128_pd::<1>(v));
+    _mm_cvtsd_f64(_mm_add_sd(s, _mm_unpackhi_pd(s, s)))
+}
+
+/// `p[0..4]` widened to f64.
+#[inline(always)]
+unsafe fn load_wide(p: *const f32) -> __m256d {
+    unsafe { _mm256_cvtps_pd(_mm_loadu_ps(p)) }
+}
+
+#[inline]
+#[target_feature(enable = "avx2,fma,f16c")]
+fn sum_wide(s: [__m256d; 8]) -> f64 {
+    let s01 = _mm256_add_pd(s[0], s[1]);
+    let s23 = _mm256_add_pd(s[2], s[3]);
+    let s45 = _mm256_add_pd(s[4], s[5]);
+    let s67 = _mm256_add_pd(s[6], s[7]);
+    hsum_pd(_mm256_add_pd(
+        _mm256_add_pd(s01, s23),
+        _mm256_add_pd(s45, s67),
+    ))
+}
+
+#[target_feature(enable = "avx2,fma,f16c")]
+unsafe fn dot_f32_f64(a: *const f32, b: *const f32, n: usize) -> f64 {
+    unsafe {
+        let mut s = [_mm256_setzero_pd(); 8];
+        let mut i = 0;
+        while i + 32 <= n {
+            for (j, acc) in s.iter_mut().enumerate() {
+                let k = i + 4 * j;
+                *acc = _mm256_fmadd_pd(load_wide(a.add(k)), load_wide(b.add(k)), *acc);
+            }
+            i += 32;
+        }
+        while i < n {
+            let (x, y) = if i + 4 <= n {
+                (load_wide(a.add(i)), load_wide(b.add(i)))
+            } else {
+                let (ta, tb) = tail(a.add(i), b.add(i), n - i);
+                (load_wide(ta.as_ptr()), load_wide(tb.as_ptr()))
+            };
+            s[0] = _mm256_fmadd_pd(x, y, s[0]);
+            i += 4;
+        }
+        sum_wide(s)
+    }
+}
+
+#[target_feature(enable = "avx2,fma,f16c")]
+unsafe fn l2sq_f32_f64(a: *const f32, b: *const f32, n: usize) -> f64 {
+    unsafe {
+        let mut s = [_mm256_setzero_pd(); 8];
+        let mut i = 0;
+        while i + 32 <= n {
+            for (j, acc) in s.iter_mut().enumerate() {
+                let k = i + 4 * j;
+                let d = _mm256_sub_pd(load_wide(a.add(k)), load_wide(b.add(k)));
+                *acc = _mm256_fmadd_pd(d, d, *acc);
+            }
+            i += 32;
+        }
+        while i < n {
+            let (x, y) = if i + 4 <= n {
+                (load_wide(a.add(i)), load_wide(b.add(i)))
+            } else {
+                let (ta, tb) = tail(a.add(i), b.add(i), n - i);
+                (load_wide(ta.as_ptr()), load_wide(tb.as_ptr()))
+            };
+            let d = _mm256_sub_pd(x, y);
+            s[0] = _mm256_fmadd_pd(d, d, s[0]);
+            i += 4;
+        }
+        sum_wide(s)
+    }
+}
+
+#[target_feature(enable = "avx2,fma,f16c")]
+unsafe fn cosine_f32_f64(a: *const f32, b: *const f32, n: usize) -> f64 {
+    unsafe {
+        let z = _mm256_setzero_pd();
+        let (mut ab, mut aa, mut bb) = ([z; 2], [z; 2], [z; 2]);
+        let mut i = 0;
+        while i + 8 <= n {
+            for j in 0..2 {
+                let x = load_wide(a.add(i + 4 * j));
+                let y = load_wide(b.add(i + 4 * j));
+                ab[j] = _mm256_fmadd_pd(x, y, ab[j]);
+                aa[j] = _mm256_fmadd_pd(x, x, aa[j]);
+                bb[j] = _mm256_fmadd_pd(y, y, bb[j]);
+            }
+            i += 8;
+        }
+        while i < n {
+            let (x, y) = if i + 4 <= n {
+                (load_wide(a.add(i)), load_wide(b.add(i)))
+            } else {
+                let (ta, tb) = tail(a.add(i), b.add(i), n - i);
+                (load_wide(ta.as_ptr()), load_wide(tb.as_ptr()))
+            };
+            ab[0] = _mm256_fmadd_pd(x, y, ab[0]);
+            aa[0] = _mm256_fmadd_pd(x, x, aa[0]);
+            bb[0] = _mm256_fmadd_pd(y, y, bb[0]);
+            i += 4;
+        }
+        let sum2 = |s: [__m256d; 2]| hsum_pd(_mm256_add_pd(s[0], s[1]));
+        cosine_from_parts_f64(sum2(ab), sum2(aa), sum2(bb))
+    }
 }
 
 // -------------------------------------------------------------- tables
@@ -506,6 +628,9 @@ pub(crate) static AVX2: Kernels = Kernels {
     l2sq_i8,
     cosine_i8,
     hamming_bits,
+    dot_f32_f64,
+    l2sq_f32_f64,
+    cosine_f32_f64,
     dot_f32_x4,
     l2sq_f32_x4,
     cosine_f32_x4,
@@ -522,4 +647,7 @@ pub(crate) static AVX2: Kernels = Kernels {
     dot_f32_x4_stream: dot_f32_x4,
     l2sq_f32_x4_stream: l2sq_f32_x4,
     cosine_f32_x4_stream: cosine_f32_x4,
+    dot_f32_f64_x4,
+    l2sq_f32_f64_x4,
+    cosine_f32_f64_x4,
 };

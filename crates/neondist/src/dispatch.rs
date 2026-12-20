@@ -12,6 +12,7 @@ pub(crate) type FloatFn<T> = unsafe fn(*const T, *const T, usize) -> f32;
 pub(crate) type DotI8Fn = unsafe fn(*const i8, *const i8, usize) -> i64;
 pub(crate) type L2I8Fn = unsafe fn(*const i8, *const i8, usize) -> u64;
 pub(crate) type BitsFn = unsafe fn(*const u8, *const u8, usize) -> u64;
+pub(crate) type WideFn = unsafe fn(*const f32, *const f32, usize) -> f64;
 /// One query against four rows `stride` elements apart, `n` elements each.
 pub(crate) type X4Fn<T, R> = unsafe fn(*const T, *const T, usize, usize) -> [R; 4];
 
@@ -53,6 +54,9 @@ pub struct Kernels {
     pub(crate) l2sq_i8: L2I8Fn,
     pub(crate) cosine_i8: FloatFn<i8>,
     pub(crate) hamming_bits: BitsFn,
+    pub(crate) dot_f32_f64: WideFn,
+    pub(crate) l2sq_f32_f64: WideFn,
+    pub(crate) cosine_f32_f64: WideFn,
     pub(crate) dot_f32_x4: X4Fn<f32, f32>,
     pub(crate) l2sq_f32_x4: X4Fn<f32, f32>,
     pub(crate) cosine_f32_x4: X4Fn<f32, f32>,
@@ -71,6 +75,9 @@ pub struct Kernels {
     pub(crate) dot_f32_x4_stream: X4Fn<f32, f32>,
     pub(crate) l2sq_f32_x4_stream: X4Fn<f32, f32>,
     pub(crate) cosine_f32_x4_stream: X4Fn<f32, f32>,
+    pub(crate) dot_f32_f64_x4: X4Fn<f32, f64>,
+    pub(crate) l2sq_f32_f64_x4: X4Fn<f32, f64>,
+    pub(crate) cosine_f32_f64_x4: X4Fn<f32, f64>,
 }
 
 impl core::fmt::Debug for Kernels {
@@ -94,6 +101,9 @@ pub(crate) static SCALAR: Kernels = Kernels {
     l2sq_i8: crate::scalar::l2sq_i8,
     cosine_i8: crate::scalar::cosine_i8,
     hamming_bits: crate::scalar::hamming_bits,
+    dot_f32_f64: crate::scalar::dot_f32_f64,
+    l2sq_f32_f64: crate::scalar::l2sq_f32_f64,
+    cosine_f32_f64: crate::scalar::cosine_f32_f64,
     dot_f32_x4: crate::scalar::dot_f32_x4,
     l2sq_f32_x4: crate::scalar::l2sq_f32_x4,
     cosine_f32_x4: crate::scalar::cosine_f32_x4,
@@ -110,6 +120,9 @@ pub(crate) static SCALAR: Kernels = Kernels {
     dot_f32_x4_stream: crate::scalar::dot_f32_x4,
     l2sq_f32_x4_stream: crate::scalar::l2sq_f32_x4,
     cosine_f32_x4_stream: crate::scalar::cosine_f32_x4,
+    dot_f32_f64_x4: crate::scalar::dot_f32_f64_x4,
+    l2sq_f32_f64_x4: crate::scalar::l2sq_f32_f64_x4,
+    cosine_f32_f64_x4: crate::scalar::cosine_f32_f64_x4,
 };
 
 /// Fills `out[i * n + j]` with the result for row `i` of `a` and row `j` of
@@ -238,6 +251,18 @@ impl Kernels {
         cosine_i8(i8) -> f32;
         /// Number of differing bits between two bit-packed vectors.
         hamming_bits(u8) -> u64;
+        /// Inner product of two `f32` vectors, accumulated in `f64`.
+        ///
+        /// Each product is exact in `f64`, so the error is that of an `f64`
+        /// sum: at most about `n * 2^-53 * Σ|a·b|` for `n` elements.
+        dot_f32_f64(f32) -> f64;
+        /// Squared Euclidean distance between two `f32` vectors, with the
+        /// differences taken and the squares accumulated in `f64`.
+        l2sq_f32_f64(f32) -> f64;
+        /// Cosine distance between two `f32` vectors, with the three sums
+        /// accumulated in `f64`; `0` when both are zero, `1` when exactly one
+        /// is, NaN if an input has NaN.
+        cosine_f32_f64(f32) -> f64;
     }
 
     matrix_methods! {
@@ -268,6 +293,15 @@ impl Kernels {
         /// Hamming distances between every row of `a` and every row of `b`
         /// (bit-packed, `dim` in bytes).
         hamming_bits_matrix: hamming_bits, hamming_bits_x4, hamming_bits_x4(u8) -> u64;
+        /// Inner products between every row of `a` and every row of `b`,
+        /// accumulated in `f64` as in [`Kernels::dot_f32_f64`].
+        dot_f32_f64_matrix: dot_f32_f64, dot_f32_f64_x4, dot_f32_f64_x4(f32) -> f64;
+        /// Squared Euclidean distances between every row of `a` and every
+        /// row of `b`, accumulated in `f64` as in [`Kernels::l2sq_f32_f64`].
+        l2sq_f32_f64_matrix: l2sq_f32_f64, l2sq_f32_f64_x4, l2sq_f32_f64_x4(f32) -> f64;
+        /// Cosine distances between every row of `a` and every row of `b`,
+        /// accumulated in `f64` as in [`Kernels::cosine_f32_f64`].
+        cosine_f32_f64_matrix: cosine_f32_f64, cosine_f32_f64_x4, cosine_f32_f64_x4(f32) -> f64;
     }
 
     /// The backend's name, e.g. `"neon-fhm"`.

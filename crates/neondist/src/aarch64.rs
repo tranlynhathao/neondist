@@ -10,8 +10,8 @@ use core::arch::aarch64::*;
 
 use half::{bf16, f16};
 
-use crate::cosine_from_parts;
 use crate::dispatch::Kernels;
+use crate::{cosine_from_parts, cosine_from_parts_f64};
 
 /// Elements processed between flushes of 32-bit integer lanes.
 const CHUNK: usize = 1 << 16;
@@ -170,6 +170,280 @@ macro_rules! float_kernels {
 float_kernels!(f32, load_f32, dot_f32, l2sq_f32, cosine_f32);
 float_kernels!(f16, load_f16, dot_f16, l2sq_f16, cosine_f16);
 float_kernels!(bf16, load_bf16, dot_bf16, l2sq_bf16, cosine_bf16);
+
+// ------------------------------------------------- f32 accumulated in f64
+//
+// Each f32 lane is widened to f64 (FCVTL, FCVTL2), and the sums are kept in
+// eight f64x2 accumulators. A product of two f32 values is exact in f64, so
+// every FMA rounds once, in f64.
+
+/// The low and high f32 pairs of `p[0..4]`, widened to f64.
+#[inline(always)]
+unsafe fn load_wide(p: *const f32) -> (float64x2_t, float64x2_t) {
+    unsafe {
+        let v = vld1q_f32(p);
+        (vcvt_f64_f32(vget_low_f32(v)), vcvt_high_f64_f32(v))
+    }
+}
+
+#[inline(always)]
+fn sum_wide(s: [float64x2_t; 8]) -> f64 {
+    unsafe {
+        let s01 = vaddq_f64(s[0], s[1]);
+        let s23 = vaddq_f64(s[2], s[3]);
+        let s45 = vaddq_f64(s[4], s[5]);
+        let s67 = vaddq_f64(s[6], s[7]);
+        vaddvq_f64(vaddq_f64(vaddq_f64(s01, s23), vaddq_f64(s45, s67)))
+    }
+}
+
+#[target_feature(enable = "neon")]
+unsafe fn dot_f32_f64(a: *const f32, b: *const f32, n: usize) -> f64 {
+    unsafe {
+        let mut s = [vdupq_n_f64(0.0); 8];
+        let mut i = 0;
+        while i + 16 <= n {
+            for j in 0..4 {
+                let (xl, xh) = load_wide(a.add(i + 4 * j));
+                let (yl, yh) = load_wide(b.add(i + 4 * j));
+                s[2 * j] = vfmaq_f64(s[2 * j], xl, yl);
+                s[2 * j + 1] = vfmaq_f64(s[2 * j + 1], xh, yh);
+            }
+            i += 16;
+        }
+        while i < n {
+            let ((xl, xh), (yl, yh)) = if i + 4 <= n {
+                (load_wide(a.add(i)), load_wide(b.add(i)))
+            } else {
+                let (ta, tb) = tail(a.add(i), b.add(i), n - i);
+                (load_wide(ta.as_ptr()), load_wide(tb.as_ptr()))
+            };
+            s[0] = vfmaq_f64(s[0], xl, yl);
+            s[1] = vfmaq_f64(s[1], xh, yh);
+            i += 4;
+        }
+        sum_wide(s)
+    }
+}
+
+#[target_feature(enable = "neon")]
+unsafe fn l2sq_f32_f64(a: *const f32, b: *const f32, n: usize) -> f64 {
+    unsafe {
+        let mut s = [vdupq_n_f64(0.0); 8];
+        let mut i = 0;
+        while i + 16 <= n {
+            for j in 0..4 {
+                let (xl, xh) = load_wide(a.add(i + 4 * j));
+                let (yl, yh) = load_wide(b.add(i + 4 * j));
+                let (dl, dh) = (vsubq_f64(xl, yl), vsubq_f64(xh, yh));
+                s[2 * j] = vfmaq_f64(s[2 * j], dl, dl);
+                s[2 * j + 1] = vfmaq_f64(s[2 * j + 1], dh, dh);
+            }
+            i += 16;
+        }
+        while i < n {
+            let ((xl, xh), (yl, yh)) = if i + 4 <= n {
+                (load_wide(a.add(i)), load_wide(b.add(i)))
+            } else {
+                let (ta, tb) = tail(a.add(i), b.add(i), n - i);
+                (load_wide(ta.as_ptr()), load_wide(tb.as_ptr()))
+            };
+            let (dl, dh) = (vsubq_f64(xl, yl), vsubq_f64(xh, yh));
+            s[0] = vfmaq_f64(s[0], dl, dl);
+            s[1] = vfmaq_f64(s[1], dh, dh);
+            i += 4;
+        }
+        sum_wide(s)
+    }
+}
+
+#[target_feature(enable = "neon")]
+unsafe fn cosine_f32_f64(a: *const f32, b: *const f32, n: usize) -> f64 {
+    unsafe {
+        let z = vdupq_n_f64(0.0);
+        let (mut ab, mut aa, mut bb) = ([z; 4], [z; 4], [z; 4]);
+        let mut i = 0;
+        while i + 8 <= n {
+            for j in 0..2 {
+                let (xl, xh) = load_wide(a.add(i + 4 * j));
+                let (yl, yh) = load_wide(b.add(i + 4 * j));
+                ab[2 * j] = vfmaq_f64(ab[2 * j], xl, yl);
+                ab[2 * j + 1] = vfmaq_f64(ab[2 * j + 1], xh, yh);
+                aa[2 * j] = vfmaq_f64(aa[2 * j], xl, xl);
+                aa[2 * j + 1] = vfmaq_f64(aa[2 * j + 1], xh, xh);
+                bb[2 * j] = vfmaq_f64(bb[2 * j], yl, yl);
+                bb[2 * j + 1] = vfmaq_f64(bb[2 * j + 1], yh, yh);
+            }
+            i += 8;
+        }
+        while i < n {
+            let ((xl, xh), (yl, yh)) = if i + 4 <= n {
+                (load_wide(a.add(i)), load_wide(b.add(i)))
+            } else {
+                let (ta, tb) = tail(a.add(i), b.add(i), n - i);
+                (load_wide(ta.as_ptr()), load_wide(tb.as_ptr()))
+            };
+            ab[0] = vfmaq_f64(ab[0], xl, yl);
+            ab[1] = vfmaq_f64(ab[1], xh, yh);
+            aa[0] = vfmaq_f64(aa[0], xl, xl);
+            aa[1] = vfmaq_f64(aa[1], xh, xh);
+            bb[0] = vfmaq_f64(bb[0], yl, yl);
+            bb[1] = vfmaq_f64(bb[1], yh, yh);
+            i += 4;
+        }
+        let sum4 = |s: [float64x2_t; 4]| {
+            vaddvq_f64(vaddq_f64(vaddq_f64(s[0], s[1]), vaddq_f64(s[2], s[3])))
+        };
+        cosine_from_parts_f64(sum4(ab), sum4(aa), sum4(bb))
+    }
+}
+
+// Four rows at once, in two passes over each row. The pairwise kernels keep
+// eight f64x2 accumulators per pair (three sets of four for cosine), too many
+// for four rows in 32 registers. The first pass computes the first half of
+// the accumulators, which also take the tail, and the second pass the other
+// half. Each accumulator sees the same products in the same order as in the
+// pairwise kernel, and the halves are combined in the same order, so every
+// result has the pairwise kernel's bits. The second pass reads rows that the
+// first one has just brought into the L1 cache, and the query is widened once
+// for four rows.
+
+/// `p[0..4]` widened, or the zero-padded last `n - i < 4` elements.
+#[inline(always)]
+unsafe fn load_wide_at(p: *const f32, i: usize, n: usize) -> (float64x2_t, float64x2_t) {
+    unsafe {
+        if i + 4 <= n {
+            load_wide(p.add(i))
+        } else {
+            load_wide(tail1(p.add(i), n - i).as_ptr())
+        }
+    }
+}
+
+#[inline(always)]
+fn add4(s: [float64x2_t; 4]) -> float64x2_t {
+    unsafe { vaddq_f64(vaddq_f64(s[0], s[1]), vaddq_f64(s[2], s[3])) }
+}
+
+/// Generates the four-row `dot` and `l2sq` kernels; `$term` maps a query and a
+/// row vector to the factor that is squared or multiplied.
+macro_rules! wide_x4 {
+    ($name:ident, |$x:ident, $y:ident| ($f:expr, $g:expr)) => {
+        #[target_feature(enable = "neon")]
+        unsafe fn $name(q: *const f32, r: *const f32, stride: usize, n: usize) -> [f64; 4] {
+            unsafe {
+                let rows = rows4(r, stride);
+                let z = vdupq_n_f64(0.0);
+                let full = n & !15;
+                let fma = |s, $x, $y| vfmaq_f64(s, $f, $g);
+                // Accumulators 0 to 3: elements 0..8 of every 16, then the tail.
+                let mut s = [[z; 4]; 4];
+                let mut i = 0;
+                while i < full {
+                    let (q0l, q0h) = load_wide(q.add(i));
+                    let (q1l, q1h) = load_wide(q.add(i + 4));
+                    for k in 0..4 {
+                        let (y0l, y0h) = load_wide(rows[k].add(i));
+                        let (y1l, y1h) = load_wide(rows[k].add(i + 4));
+                        s[k][0] = fma(s[k][0], q0l, y0l);
+                        s[k][1] = fma(s[k][1], q0h, y0h);
+                        s[k][2] = fma(s[k][2], q1l, y1l);
+                        s[k][3] = fma(s[k][3], q1h, y1h);
+                    }
+                    i += 16;
+                }
+                while i < n {
+                    let (ql, qh) = load_wide_at(q, i, n);
+                    for k in 0..4 {
+                        let (yl, yh) = load_wide_at(rows[k], i, n);
+                        s[k][0] = fma(s[k][0], ql, yl);
+                        s[k][1] = fma(s[k][1], qh, yh);
+                    }
+                    i += 4;
+                }
+                let left = s.map(add4);
+                // Accumulators 4 to 7: elements 8..16 of every 16.
+                let mut s = [[z; 4]; 4];
+                let mut i = 0;
+                while i < full {
+                    let (q0l, q0h) = load_wide(q.add(i + 8));
+                    let (q1l, q1h) = load_wide(q.add(i + 12));
+                    for k in 0..4 {
+                        let (y0l, y0h) = load_wide(rows[k].add(i + 8));
+                        let (y1l, y1h) = load_wide(rows[k].add(i + 12));
+                        s[k][0] = fma(s[k][0], q0l, y0l);
+                        s[k][1] = fma(s[k][1], q0h, y0h);
+                        s[k][2] = fma(s[k][2], q1l, y1l);
+                        s[k][3] = fma(s[k][3], q1h, y1h);
+                    }
+                    i += 16;
+                }
+                [0, 1, 2, 3].map(|k| vaddvq_f64(vaddq_f64(left[k], add4(s[k]))))
+            }
+        }
+    };
+}
+
+wide_x4!(dot_f32_f64_x4, |x, y| (x, y));
+wide_x4!(l2sq_f32_f64_x4, |x, y| (vsubq_f64(x, y), vsubq_f64(x, y)));
+
+#[target_feature(enable = "neon")]
+unsafe fn cosine_f32_f64_x4(q: *const f32, r: *const f32, stride: usize, n: usize) -> [f64; 4] {
+    unsafe {
+        let rows = rows4(r, stride);
+        let z = vdupq_n_f64(0.0);
+        let full = n & !7;
+        // Accumulators 0 and 1 of each sum: elements 0..4 of every 8, then the tail.
+        let (mut ab, mut bb, mut aa) = ([[z; 2]; 4], [[z; 2]; 4], [z; 2]);
+        let mut i = 0;
+        while i < n {
+            let (ql, qh) = if i < full {
+                load_wide(q.add(i))
+            } else {
+                load_wide_at(q, i, n)
+            };
+            aa[0] = vfmaq_f64(aa[0], ql, ql);
+            aa[1] = vfmaq_f64(aa[1], qh, qh);
+            for k in 0..4 {
+                let (yl, yh) = if i < full {
+                    load_wide(rows[k].add(i))
+                } else {
+                    load_wide_at(rows[k], i, n)
+                };
+                ab[k][0] = vfmaq_f64(ab[k][0], ql, yl);
+                ab[k][1] = vfmaq_f64(ab[k][1], qh, yh);
+                bb[k][0] = vfmaq_f64(bb[k][0], yl, yl);
+                bb[k][1] = vfmaq_f64(bb[k][1], yh, yh);
+            }
+            i += if i < full { 8 } else { 4 };
+        }
+        let left_ab = ab.map(|s| vaddq_f64(s[0], s[1]));
+        let left_bb = bb.map(|s| vaddq_f64(s[0], s[1]));
+        let left_aa = vaddq_f64(aa[0], aa[1]);
+        // Accumulators 2 and 3: elements 4..8 of every 8.
+        let (mut ab, mut bb, mut aa) = ([[z; 2]; 4], [[z; 2]; 4], [z; 2]);
+        let mut i = 0;
+        while i < full {
+            let (ql, qh) = load_wide(q.add(i + 4));
+            aa[0] = vfmaq_f64(aa[0], ql, ql);
+            aa[1] = vfmaq_f64(aa[1], qh, qh);
+            for k in 0..4 {
+                let (yl, yh) = load_wide(rows[k].add(i + 4));
+                ab[k][0] = vfmaq_f64(ab[k][0], ql, yl);
+                ab[k][1] = vfmaq_f64(ab[k][1], qh, yh);
+                bb[k][0] = vfmaq_f64(bb[k][0], yl, yl);
+                bb[k][1] = vfmaq_f64(bb[k][1], yh, yh);
+            }
+            i += 8;
+        }
+        let aa = vaddvq_f64(vaddq_f64(left_aa, vaddq_f64(aa[0], aa[1])));
+        [0, 1, 2, 3].map(|k| {
+            let ab = vaddvq_f64(vaddq_f64(left_ab[k], vaddq_f64(ab[k][0], ab[k][1])));
+            let bb = vaddvq_f64(vaddq_f64(left_bb[k], vaddq_f64(bb[k][0], bb[k][1])));
+            cosine_from_parts_f64(ab, aa, bb)
+        })
+    }
+}
 
 // ------------------------------------------- f16 with FMLAL (FEAT_FHM)
 //
@@ -1079,6 +1353,9 @@ pub(crate) static NEON: Kernels = Kernels {
     l2sq_i8,
     cosine_i8,
     hamming_bits,
+    dot_f32_f64,
+    l2sq_f32_f64,
+    cosine_f32_f64,
     dot_f32_x4,
     l2sq_f32_x4,
     cosine_f32_x4,
@@ -1095,6 +1372,9 @@ pub(crate) static NEON: Kernels = Kernels {
     dot_f32_x4_stream,
     l2sq_f32_x4_stream,
     cosine_f32_x4_stream,
+    dot_f32_f64_x4,
+    l2sq_f32_f64_x4,
+    cosine_f32_f64_x4,
 };
 
 pub(crate) static NEON_DOTPROD: Kernels = Kernels {

@@ -28,6 +28,19 @@ impl Rng {
             _ => ((self.next() >> 40) as f32 / (1 << 24) as f32) * 2.0 - 1.0,
         }
     }
+    /// Full 24-bit significands with exponents spread over 2^-40 .. 2^40, and
+    /// rarely a special value. Products of values in [-1, 1] add up exactly in
+    /// f64 for short rows, so a kernel that adds in another order would still
+    /// give the same bits; with this spread most sums round.
+    fn f32_wide(&mut self) -> f32 {
+        if self.below(256) == 0 {
+            return [f32::NAN, f32::INFINITY, -0.0, 1e-40][self.below(4) as usize];
+        }
+        let significand = (1 << 23 | self.next() >> 41) as f32 / (1 << 23) as f32;
+        let exp = self.below(81) as i32 - 40;
+        let sign = if self.below(2) == 0 { 1.0 } else { -1.0 };
+        sign * significand * 2.0_f32.powi(exp)
+    }
 }
 
 /// Asserts that `matrix` filled `out` exactly as `pair` would, cell by cell.
@@ -90,6 +103,34 @@ fn check_all(k: &Kernels, rng: &mut Rng, m: usize, n: usize, dim: usize) {
         |a, b, d, o| k.cosine_f32_matrix(a, b, d, o),
         |a, b| k.cosine_f32(a, b),
         f32_bits,
+        0.0,
+    );
+    let f64_bits = |x: f64| if x.is_nan() { u64::MAX } else { x.to_bits() };
+    let a_wide: Vec<f32> = (0..m * dim).map(|_| rng.f32_wide()).collect();
+    let b_wide: Vec<f32> = (0..n * dim).map(|_| rng.f32_wide()).collect();
+    let shape = (&a_wide[..], &b_wide[..], dim);
+    check(
+        &format!("{name} dot_f32_f64"),
+        shape,
+        |a, b, d, o| k.dot_f32_f64_matrix(a, b, d, o),
+        |a, b| k.dot_f32_f64(a, b),
+        f64_bits,
+        0.0,
+    );
+    check(
+        &format!("{name} l2sq_f32_f64"),
+        shape,
+        |a, b, d, o| k.l2sq_f32_f64_matrix(a, b, d, o),
+        |a, b| k.l2sq_f32_f64(a, b),
+        f64_bits,
+        0.0,
+    );
+    check(
+        &format!("{name} cosine_f32_f64"),
+        shape,
+        |a, b, d, o| k.cosine_f32_f64_matrix(a, b, d, o),
+        |a, b| k.cosine_f32_f64(a, b),
+        f64_bits,
         0.0,
     );
 

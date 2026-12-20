@@ -189,6 +189,74 @@ fn float_kernels_close_on_real_data() {
 }
 
 #[test]
+fn f64_accumulation_exact_on_integer_data_and_cancellation() {
+    for k in backends() {
+        let mut rng = Rng(0x0123_4567_89AB_CDEF);
+        for n in lengths() {
+            let a: Vec<f32> = (0..n).map(|_| rng.small_int()).collect();
+            let b: Vec<f32> = (0..n).map(|_| rng.small_int()).collect();
+            let dot: f64 = a.iter().zip(&b).map(|(&x, &y)| x as f64 * y as f64).sum();
+            // Not `powi`: Miri deliberately adds error to it.
+            let l2: f64 = a
+                .iter()
+                .zip(&b)
+                .map(|(&x, &y)| (x as f64 - y as f64) * (x as f64 - y as f64))
+                .sum();
+            assert_eq!(k.dot_f32_f64(&a, &b), dot, "{} dot n={n}", k.name());
+            assert_eq!(k.l2sq_f32_f64(&a, &b), l2, "{} l2sq n={n}", k.name());
+            // The three sums are exact, so the cosine is the same formula on
+            // the same numbers: equal bits.
+            let norm = |v: &[f32]| v.iter().map(|&x| x as f64 * x as f64).sum::<f64>();
+            let (aa, bb) = (norm(&a), norm(&b));
+            let cos = if aa == 0.0 && bb == 0.0 {
+                0.0
+            } else if aa == 0.0 || bb == 0.0 {
+                1.0
+            } else {
+                (1.0 - dot / (aa.sqrt() * bb.sqrt())).clamp(0.0, 2.0)
+            };
+            let got = k.cosine_f32_f64(&a, &b);
+            assert_eq!(
+                got.to_bits(),
+                cos.to_bits(),
+                "{} cosine n={n}: {got} vs {cos}",
+                k.name()
+            );
+        }
+        // The f32 kernels lose the small terms next to 1e8 (f32 spacing there
+        // is 8); every partial sum here is exact in f64. Each position of the
+        // small terms is tried, to cross every lane and the tail.
+        for n in [3, 9, 17, 33, 65] {
+            for pos in 0..n - 2 {
+                let mut a = vec![0.0_f32; n];
+                a[pos] = 1e8;
+                a[pos + 1] = 1.0;
+                a[pos + 2] = -1e8;
+                let ones = vec![1.0_f32; n];
+                assert_eq!(
+                    k.dot_f32_f64(&a, &ones),
+                    1.0,
+                    "{} n={n} pos={pos}",
+                    k.name()
+                );
+            }
+        }
+        // A million positive terms: any order of f64 additions stays within
+        // n * 2^-53 (about 1.2e-10) of the sum, relative.
+        for &n in long(&[1 << 20]) {
+            let a: Vec<f32> = (0..n).map(|i| 1.0 + (i % 7) as f32 * 0.125).collect();
+            let want: f64 = a.iter().map(|&x| x as f64 * x as f64).sum();
+            let got = k.dot_f32_f64(&a, &a);
+            assert!(
+                (got - want).abs() <= 1e-9 * want,
+                "{} n={n}: {got} vs {want}",
+                k.name()
+            );
+        }
+    }
+}
+
+#[test]
 fn every_position_is_counted() {
     // A single non-zero element at each position: catches tail and unroll bugs.
     for k in backends() {
@@ -315,6 +383,36 @@ fn edge_cases() {
         let nan16 = [f16::NAN; 3];
         let zero16 = [f16::ZERO; 3];
         assert!(k.cosine_f16(&nan16, &zero16).is_nan(), "{}", k.name());
+
+        // Sums of zero products are +0 on every backend, in both accumulators.
+        for n in [0, 1, 5, 17] {
+            let neg = vec![-0.0_f32; n];
+            let one = vec![1.0_f32; n];
+            let what = format!("{} n={n}", k.name());
+            assert_eq!(k.dot_f32(&neg, &one).to_bits(), 0, "{what}");
+            assert_eq!(k.dot_f32_f64(&neg, &one).to_bits(), 0, "{what}");
+            assert_eq!(k.l2sq_f32_f64(&neg, &neg).to_bits(), 0, "{what}");
+            assert_eq!(k.cosine_f32_f64(&neg, &neg).to_bits(), 0, "{what}");
+        }
+        assert!(k.dot_f32_f64(&nan, &one).is_nan(), "{} dot NaN", k.name());
+        assert!(
+            k.cosine_f32_f64(&nan, &z).is_nan(),
+            "{} NaN vs zero",
+            k.name()
+        );
+        assert_eq!(k.cosine_f32_f64(&z, &one), 1.0, "{} one zero", k.name());
+        let inf = [f32::INFINITY; 3];
+        assert_eq!(
+            k.dot_f32_f64(&inf, &[1.0; 3]),
+            f64::INFINITY,
+            "{}",
+            k.name()
+        );
+        assert!(
+            k.dot_f32_f64(&inf, &[1.0, -1.0, 1.0]).is_nan(),
+            "{}",
+            k.name()
+        );
     }
 }
 

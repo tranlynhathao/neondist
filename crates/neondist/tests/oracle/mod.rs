@@ -36,6 +36,10 @@ pub trait Float: Copy {
     fn widen(self) -> f64;
     /// `[dot, l2sq, cosine]` computed by `k`.
     fn run(k: &Kernels, a: &[Self], b: &[Self]) -> [f32; 3];
+    /// Checks of further kernels that take this type.
+    fn check_more(_k: &Kernels, _a: &[Self], _b: &[Self]) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 impl Float for f32 {
@@ -45,6 +49,9 @@ impl Float for f32 {
     }
     fn run(k: &Kernels, a: &[Self], b: &[Self]) -> [f32; 3] {
         [k.dot_f32(a, b), k.l2sq_f32(a, b), k.cosine_f32(a, b)]
+    }
+    fn check_more(k: &Kernels, a: &[Self], b: &[Self]) -> Result<(), String> {
+        check_f32_f64(k, a, b)
     }
 }
 
@@ -260,6 +267,122 @@ pub fn check_float<T: Float>(k: &Kernels, a: &[T], b: &[T]) -> Result<(), String
             }
         }
         _ => cos.is_nan() || in_range,
+    };
+    if !ok {
+        return Err(format!(
+            "{}: got {cos:e}, sums ab={ab:?} aa={aa:?} bb={bb:?}",
+            ctx("cosine")
+        ));
+    }
+    T::check_more(k, a, b)
+}
+
+/// `f64` unit roundoff.
+const EPS64: f64 = f64::EPSILON / 2.0;
+
+/// What an `f64` sum of terms must come out as, whatever the order. The terms
+/// are products or squared differences of `f32` values: none can overflow
+/// `f64`, and neither can their sum, so only infinite and NaN terms decide a
+/// non-finite result. The reference sum is compensated (`TwoSum`), far more
+/// accurate than the kernel.
+fn expect_wide(terms: impl Iterator<Item = f64>) -> Expect {
+    let (mut nan, mut pos, mut neg) = (false, false, false);
+    let (mut n, mut hi, mut lo, mut abs) = (0_usize, 0.0_f64, 0.0_f64, 0.0_f64);
+    for t in terms {
+        n += 1;
+        if t.is_nan() {
+            nan = true;
+        } else if t == f64::INFINITY {
+            pos = true;
+        } else if t == f64::NEG_INFINITY {
+            neg = true;
+        } else {
+            let s = hi + t;
+            let bp = s - hi;
+            lo += (hi - (s - bp)) + (t - bp);
+            hi = s;
+            abs += t.abs();
+        }
+    }
+    if nan || (pos && neg) {
+        Expect::Nan
+    } else if pos {
+        Expect::PosInf
+    } else if neg {
+        Expect::NegInf
+    } else {
+        Expect::Near {
+            value: hi + lo,
+            bound: (n + 8) as f64 * EPS64 * abs,
+        }
+    }
+}
+
+fn check_wide(what: &str, got: f64, want: Expect) -> Result<(), String> {
+    let ok = match want {
+        Expect::Nan => got.is_nan(),
+        Expect::PosInf => got == f64::INFINITY,
+        Expect::NegInf => got == f64::NEG_INFINITY,
+        Expect::Near { value, bound } => (got - value).abs() <= bound,
+        Expect::NotFinite => !got.is_finite(),
+        Expect::Unconstrained => true,
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("{what}: got {got:e}, want {want:?}"))
+    }
+}
+
+/// Checks the `f32` kernels that accumulate in `f64`. Their sums follow from
+/// the terms alone, so infinities and NaN are fully determined.
+pub fn check_f32_f64(k: &Kernels, a: &[f32], b: &[f32]) -> Result<(), String> {
+    let ctx = |op: &str| format!("{} {op}_f32_f64 n={}", k.name(), a.len());
+    let x: Vec<f64> = a.iter().map(|&v| v as f64).collect();
+    let y: Vec<f64> = b.iter().map(|&v| v as f64).collect();
+    let pairs = || x.iter().zip(&y);
+    // Products of f32 values are exact in f64. A difference is not always
+    // exact; the kernel rounds it as this reference does, then squares it.
+    check_wide(
+        &ctx("dot"),
+        k.dot_f32_f64(a, b),
+        expect_wide(pairs().map(|(p, q)| p * q)),
+    )?;
+    let l2 = expect_wide(pairs().map(|(p, q)| (p - q) * (p - q)));
+    let l2 = match l2 {
+        // Squaring a rounded difference adds up to one more rounding per term.
+        Expect::Near { value, bound } => Expect::Near {
+            value,
+            bound: 2.0 * bound,
+        },
+        other => other,
+    };
+    check_wide(&ctx("l2sq"), k.l2sq_f32_f64(a, b), l2)?;
+
+    let cos = k.cosine_f32_f64(a, b);
+    let any_nan = x.iter().chain(&y).any(|v| v.is_nan());
+    let ab = expect_wide(pairs().map(|(p, q)| p * q));
+    let aa = expect_wide(x.iter().map(|p| p * p));
+    let bb = expect_wide(y.iter().map(|q| q * q));
+    let ok = match (ab, aa, bb) {
+        _ if any_nan => cos.is_nan(),
+        (
+            Expect::Near { value: ab, .. },
+            Expect::Near { value: aa, .. },
+            Expect::Near { value: bb, .. },
+        ) => {
+            if aa == 0.0 && bb == 0.0 {
+                cos == 0.0
+            } else if aa == 0.0 || bb == 0.0 {
+                cos == 1.0
+            } else {
+                let want = (1.0 - ab / (aa.sqrt() * bb.sqrt())).clamp(0.0, 2.0);
+                let steps = (x.len() + 8) as f64;
+                (cos - want).abs() <= 4.0 * steps * EPS64 + 1e-15
+            }
+        }
+        // An infinite norm: the result is NaN or lies in [0, 2].
+        _ => cos.is_nan() || (0.0..=2.0).contains(&cos),
     };
     if ok {
         Ok(())
