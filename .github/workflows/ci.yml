@@ -50,6 +50,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --release -p neondist-compare -- --nocapture
       - run: cargo bench -p neondist-compare --no-run
+      - run: cargo run --release -p neondist-compare --example accuracy
 
   python:
     name: python (${{ matrix.os }}, ${{ matrix.python }})

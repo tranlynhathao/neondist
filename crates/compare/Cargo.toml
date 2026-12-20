@@ -1,6 +1,6 @@
 [package]
 name = "neondist-compare"
-description = "Benchmarks neondist against SimSIMD (not published)"
+description = "Benchmarks neondist against SimSIMD and NumKong (not published)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,8 +9,13 @@ publish = false
 [dev-dependencies]
 neondist = { path = "../neondist" }
 simsimd = "6"
+numkong = "7"
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 
 [[bench]]
 name = "vs_simsimd"
+harness = false
+
+[[bench]]
+name = "vs_numkong"
 harness = false
