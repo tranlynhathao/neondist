@@ -32,9 +32,12 @@ const BLOCK_BYTES: usize = 32 * 1024;
 /// | `scalar`       | nothing                       |
 /// | `neon`         | AArch64 Advanced SIMD         |
 /// | `neon-dotprod` | AArch64 Advanced SIMD + `dotprod` (ARMv8.2; all Apple M-series) |
+/// | `neon-fhm`     | `neon-dotprod` + `fhm` (FMLAL; all Apple M-series) |
 /// | `avx2`         | x86-64 AVX2 + FMA + F16C      |
 ///
-/// `neon-dotprod` differs from `neon` only in the `i8` kernels.
+/// `neon-dotprod` differs from `neon` only in the `i8` kernels, and
+/// `neon-fhm` from `neon-dotprod` only in the `f16` dot and cosine kernels,
+/// which return the same bits.
 pub struct Kernels {
     pub(crate) name: &'static str,
     pub(crate) dot_f32: FloatFn<f32>,
@@ -267,7 +270,7 @@ impl Kernels {
         hamming_bits_matrix: hamming_bits, hamming_bits_x4, hamming_bits_x4(u8) -> u64;
     }
 
-    /// The backend's name, e.g. `"neon-dotprod"`.
+    /// The backend's name, e.g. `"neon-fhm"`.
     pub fn name(&self) -> &'static str {
         self.name
     }
@@ -287,6 +290,9 @@ impl Kernels {
             out.push(&crate::aarch64::NEON);
             if std::arch::is_aarch64_feature_detected!("dotprod") {
                 out.push(&crate::aarch64::NEON_DOTPROD);
+                if std::arch::is_aarch64_feature_detected!("fhm") {
+                    out.push(&crate::aarch64::NEON_FHM);
+                }
             }
         }
 

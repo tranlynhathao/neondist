@@ -397,7 +397,7 @@ fn cdist<'py>(
     }
 }
 
-/// Name of the kernel backend in use, e.g. "neon-dotprod" or "avx2".
+/// Name of the kernel backend in use, e.g. "neon-fhm" or "avx2".
 #[pyfunction]
 fn backend() -> &'static str {
     Kernels::best().name()

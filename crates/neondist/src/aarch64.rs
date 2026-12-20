@@ -171,6 +171,148 @@ float_kernels!(f32, load_f32, dot_f32, l2sq_f32, cosine_f32);
 float_kernels!(f16, load_f16, dot_f16, l2sq_f16, cosine_f16);
 float_kernels!(bf16, load_bf16, dot_bf16, l2sq_bf16, cosine_bf16);
 
+// ------------------------------------------- f16 with FMLAL (FEAT_FHM)
+//
+// FMLAL multiplies f16 lanes and adds the products to f32 lanes in one step,
+// without rounding the product. The product of two f16 values is exact in
+// f32, so `fmlal(acc, a, b)` gives the same bits as
+// `vfmaq_f32(acc, fcvtl(a), fcvtl(b))`, with one instruction instead of
+// three. The kernels below keep the accumulators and the order of additions
+// of the f16 kernels above, so their results are bit-identical to them:
+// FMLAL takes the low four lanes of a register and FMLAL2 the high four,
+// which go to the same accumulators as two four-lane loads would. f16 l2sq
+// is not here, because its difference must be taken in f32.
+//
+// The instructions are emitted with `asm!` for the reason given at `load_f16`.
+
+/// `acc + a[0..4] * b[0..4]`, products and sums in f32.
+#[inline(always)]
+unsafe fn fmlal(acc: float32x4_t, a: uint16x4_t, b: uint16x4_t) -> float32x4_t {
+    let mut acc = acc;
+    // SAFETY: callers enable `fhm`; the instruction touches only registers.
+    unsafe {
+        core::arch::asm!(
+            "fmlal {acc:v}.4s, {a:v}.4h, {b:v}.4h",
+            acc = inout(vreg) acc,
+            a = in(vreg) a,
+            b = in(vreg) b,
+            options(pure, nomem, nostack, preserves_flags),
+        );
+    }
+    acc
+}
+
+/// `acc + a[0..4] * b[0..4]` from the low halves of 8-lane registers.
+#[inline(always)]
+unsafe fn fmlal_lo(acc: float32x4_t, a: uint16x8_t, b: uint16x8_t) -> float32x4_t {
+    let mut acc = acc;
+    // SAFETY: as for `fmlal`.
+    unsafe {
+        core::arch::asm!(
+            "fmlal {acc:v}.4s, {a:v}.4h, {b:v}.4h",
+            acc = inout(vreg) acc,
+            a = in(vreg) a,
+            b = in(vreg) b,
+            options(pure, nomem, nostack, preserves_flags),
+        );
+    }
+    acc
+}
+
+/// `acc + a[4..8] * b[4..8]` from the high halves of 8-lane registers.
+#[inline(always)]
+unsafe fn fmlal_hi(acc: float32x4_t, a: uint16x8_t, b: uint16x8_t) -> float32x4_t {
+    let mut acc = acc;
+    // SAFETY: as for `fmlal`.
+    unsafe {
+        core::arch::asm!(
+            "fmlal2 {acc:v}.4s, {a:v}.4h, {b:v}.4h",
+            acc = inout(vreg) acc,
+            a = in(vreg) a,
+            b = in(vreg) b,
+            options(pure, nomem, nostack, preserves_flags),
+        );
+    }
+    acc
+}
+
+#[inline(always)]
+unsafe fn raw8(p: *const f16) -> uint16x8_t {
+    unsafe { vld1q_u16(p.cast::<u16>()) }
+}
+
+#[inline(always)]
+unsafe fn raw4(p: *const f16) -> uint16x4_t {
+    unsafe { vld1_u16(p.cast::<u16>()) }
+}
+
+/// Same bits as `dot_f16`.
+#[target_feature(enable = "neon,fhm")]
+unsafe fn dot_f16_fhm(a: *const f16, b: *const f16, n: usize) -> f32 {
+    unsafe {
+        let mut s0 = vdupq_n_f32(0.0);
+        let mut s1 = vdupq_n_f32(0.0);
+        let mut s2 = vdupq_n_f32(0.0);
+        let mut s3 = vdupq_n_f32(0.0);
+        let mut i = 0;
+        while i + 16 <= n {
+            let (x0, y0) = (raw8(a.add(i)), raw8(b.add(i)));
+            let (x1, y1) = (raw8(a.add(i + 8)), raw8(b.add(i + 8)));
+            s0 = fmlal_lo(s0, x0, y0);
+            s1 = fmlal_hi(s1, x0, y0);
+            s2 = fmlal_lo(s2, x1, y1);
+            s3 = fmlal_hi(s3, x1, y1);
+            i += 16;
+        }
+        while i + 4 <= n {
+            s0 = fmlal(s0, raw4(a.add(i)), raw4(b.add(i)));
+            i += 4;
+        }
+        if i < n {
+            let (ta, tb) = tail(a.add(i), b.add(i), n - i);
+            s0 = fmlal(s0, raw4(ta.as_ptr()), raw4(tb.as_ptr()));
+        }
+        vaddvq_f32(vaddq_f32(vaddq_f32(s0, s1), vaddq_f32(s2, s3)))
+    }
+}
+
+/// Same bits as `cosine_f16`.
+#[target_feature(enable = "neon,fhm")]
+unsafe fn cosine_f16_fhm(a: *const f16, b: *const f16, n: usize) -> f32 {
+    unsafe {
+        let z = vdupq_n_f32(0.0);
+        let (mut ab0, mut ab1, mut aa0, mut aa1, mut bb0, mut bb1) = (z, z, z, z, z, z);
+        let mut i = 0;
+        while i + 8 <= n {
+            let (x, y) = (raw8(a.add(i)), raw8(b.add(i)));
+            ab0 = fmlal_lo(ab0, x, y);
+            ab1 = fmlal_hi(ab1, x, y);
+            aa0 = fmlal_lo(aa0, x, x);
+            aa1 = fmlal_hi(aa1, x, x);
+            bb0 = fmlal_lo(bb0, y, y);
+            bb1 = fmlal_hi(bb1, y, y);
+            i += 8;
+        }
+        while i < n {
+            let (x, y) = if i + 4 <= n {
+                (raw4(a.add(i)), raw4(b.add(i)))
+            } else {
+                let (ta, tb) = tail(a.add(i), b.add(i), n - i);
+                (raw4(ta.as_ptr()), raw4(tb.as_ptr()))
+            };
+            ab0 = fmlal(ab0, x, y);
+            aa0 = fmlal(aa0, x, x);
+            bb0 = fmlal(bb0, y, y);
+            i += 4;
+        }
+        cosine_from_parts(
+            vaddvq_f32(vaddq_f32(ab0, ab1)) as f64,
+            vaddvq_f32(vaddq_f32(aa0, aa1)) as f64,
+            vaddvq_f32(vaddq_f32(bb0, bb1)) as f64,
+        )
+    }
+}
+
 // ------------------------------------------------------- i8, base NEON
 
 #[target_feature(enable = "neon")]
@@ -579,6 +721,94 @@ x4_from_rows! {
     cosine_bf16_x4(bf16) = cosine_bf16_rows::<4>;
 }
 
+/// Same bits as `dot_f16_x4`, with FMLAL (see `dot_f16_fhm`).
+#[target_feature(enable = "neon,fhm")]
+unsafe fn dot_f16_fhm_x4(q: *const f16, r: *const f16, stride: usize, n: usize) -> [f32; 4] {
+    unsafe {
+        let rows = rows4(r, stride);
+        let mut s = [[vdupq_n_f32(0.0); 4]; 4];
+        let mut i = 0;
+        while i + 16 <= n {
+            let (x0, x1) = (raw8(q.add(i)), raw8(q.add(i + 8)));
+            for k in 0..4 {
+                let (y0, y1) = (raw8(rows[k].add(i)), raw8(rows[k].add(i + 8)));
+                s[k][0] = fmlal_lo(s[k][0], x0, y0);
+                s[k][1] = fmlal_hi(s[k][1], x0, y0);
+                s[k][2] = fmlal_lo(s[k][2], x1, y1);
+                s[k][3] = fmlal_hi(s[k][3], x1, y1);
+            }
+            i += 16;
+        }
+        while i + 4 <= n {
+            let x = raw4(q.add(i));
+            for k in 0..4 {
+                s[k][0] = fmlal(s[k][0], x, raw4(rows[k].add(i)));
+            }
+            i += 4;
+        }
+        if i < n {
+            let x = raw4(tail1(q.add(i), n - i).as_ptr());
+            for k in 0..4 {
+                s[k][0] = fmlal(s[k][0], x, raw4(tail1(rows[k].add(i), n - i).as_ptr()));
+            }
+        }
+        s.map(|[s0, s1, s2, s3]| vaddvq_f32(vaddq_f32(vaddq_f32(s0, s1), vaddq_f32(s2, s3))))
+    }
+}
+
+/// Same bits as `cosine_f16_x4`, with FMLAL (see `dot_f16_fhm`).
+#[target_feature(enable = "neon,fhm")]
+unsafe fn cosine_f16_fhm_x4(q: *const f16, r: *const f16, stride: usize, n: usize) -> [f32; 4] {
+    unsafe {
+        let rows = rows4(r, stride);
+        let z = vdupq_n_f32(0.0);
+        let (mut aa0, mut aa1) = (z, z);
+        let mut ab = [[z; 2]; 4];
+        let mut bb = [[z; 2]; 4];
+        let mut i = 0;
+        while i + 8 <= n {
+            let x = raw8(q.add(i));
+            aa0 = fmlal_lo(aa0, x, x);
+            aa1 = fmlal_hi(aa1, x, x);
+            for k in 0..4 {
+                let y = raw8(rows[k].add(i));
+                ab[k][0] = fmlal_lo(ab[k][0], x, y);
+                ab[k][1] = fmlal_hi(ab[k][1], x, y);
+                bb[k][0] = fmlal_lo(bb[k][0], y, y);
+                bb[k][1] = fmlal_hi(bb[k][1], y, y);
+            }
+            i += 8;
+        }
+        while i < n {
+            let full = i + 4 <= n;
+            let x = if full {
+                raw4(q.add(i))
+            } else {
+                raw4(tail1(q.add(i), n - i).as_ptr())
+            };
+            aa0 = fmlal(aa0, x, x);
+            for k in 0..4 {
+                let y = if full {
+                    raw4(rows[k].add(i))
+                } else {
+                    raw4(tail1(rows[k].add(i), n - i).as_ptr())
+                };
+                ab[k][0] = fmlal(ab[k][0], x, y);
+                bb[k][0] = fmlal(bb[k][0], y, y);
+            }
+            i += 4;
+        }
+        let aa = vaddvq_f32(vaddq_f32(aa0, aa1)) as f64;
+        core::array::from_fn(|k| {
+            cosine_from_parts(
+                vaddvq_f32(vaddq_f32(ab[k][0], ab[k][1])) as f64,
+                aa,
+                vaddvq_f32(vaddq_f32(bb[k][0], bb[k][1])) as f64,
+            )
+        })
+    }
+}
+
 // i8 and binary: integer sums are exact, so only overflow bounds matter. The
 // per-lane bounds are those of the pairwise kernels: each row has its own
 // accumulators, flushed every `CHUNK` (`CHUNK_BITS`) elements.
@@ -876,4 +1106,14 @@ pub(crate) static NEON_DOTPROD: Kernels = Kernels {
     l2sq_i8_x4: l2sq_i8_x4_dotprod,
     cosine_i8_x4: cosine_i8_x4_dotprod,
     ..NEON
+};
+
+/// `neon-dotprod` with the f16 dot and cosine kernels on FMLAL; same bits.
+pub(crate) static NEON_FHM: Kernels = Kernels {
+    name: "neon-fhm",
+    dot_f16: dot_f16_fhm,
+    cosine_f16: cosine_f16_fhm,
+    dot_f16_x4: dot_f16_fhm_x4,
+    cosine_f16_x4: cosine_f16_fhm_x4,
+    ..NEON_DOTPROD
 };

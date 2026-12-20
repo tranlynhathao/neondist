@@ -28,8 +28,8 @@ jobs:
         include:
           - { os: ubuntu-latest, backend: avx2 }
           - { os: windows-latest, backend: avx2 }
-          - { os: ubuntu-24.04-arm, backend: neon-dotprod }
-          - { os: macos-latest, backend: neon-dotprod }
+          - { os: ubuntu-24.04-arm, backend: neon-fhm }
+          - { os: macos-latest, backend: neon-fhm }
     runs-on: ${{ matrix.os }}
     env:
       NEONDIST_REQUIRE_BACKEND: ${{ matrix.backend }}

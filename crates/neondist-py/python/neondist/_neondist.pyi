@@ -29,7 +29,7 @@ def cdist(x: npt.NDArray[np.generic], y: npt.NDArray[np.generic], metric: _Metri
     """
 
 def backend() -> str:
-    """Name of the kernel backend in use, e.g. "neon-dotprod" or "avx2"."""
+    """Name of the kernel backend in use, e.g. "neon-fhm" or "avx2"."""
 
 def backends() -> list[str]:
     """Every backend this CPU can run, from the most portable to the fastest."""
