@@ -116,6 +116,7 @@ jobs:
       - run: cargo bench -p neondist-compare --no-run
       - run: cargo run --release -p neondist-compare --example accuracy
       - run: cargo bench -p neondist-compare --bench matrix_vs_numkong -- --test
+      - run: cargo run --release -p neondist-compare --example matrix_ab -- 1
 
   python:
     name: python (${{ matrix.os }}, ${{ matrix.python }})
