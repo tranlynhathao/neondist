@@ -1,0 +1,22 @@
+[package]
+name = "neondist-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+neondist = { path = "../crates/neondist" }
+
+[[bin]]
+name = "kernels"
+path = "fuzz_targets/kernels.rs"
+test = false
+doc = false
+bench = false
+
+# Kept out of the main workspace: it needs nightly and libFuzzer.
+[workspace]
