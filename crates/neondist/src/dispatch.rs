@@ -15,8 +15,12 @@ pub(crate) type BitsFn = unsafe fn(*const u8, *const u8, usize) -> u64;
 /// One query against four rows `stride` elements apart, `n` elements each.
 pub(crate) type X4Fn<T, R> = unsafe fn(*const T, *const T, usize, usize) -> [R; 4];
 
-/// Bytes of `b` rows kept in cache while every row of `a` runs against them.
-const BLOCK_BYTES: usize = 192 * 1024;
+/// Bytes of `b` rows kept in cache while every row of `a` runs against them:
+/// the L1 data cache of nearly every current core (32 KB or more). With 32
+/// queries on the M1, the f32 and i8 kernels ran about 1.5 times as fast with
+/// blocks of 32 to 96 KB as with 192 KB blocks, which only fit in L2; f16 and
+/// bf16 ran about as fast (docs/perf-log/2026-12-20_apple-m1_matrix).
+const BLOCK_BYTES: usize = 32 * 1024;
 
 /// A set of distance kernels for one instruction-set backend.
 ///
