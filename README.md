@@ -76,7 +76,7 @@ neondist.backend()                         # 'neon-dotprod'
 ## Behaviour
 
 * **Dispatch.** `Kernels::best()` checks CPU features once, caches the fastest backend, and the free functions use it. Set `NEONDIST_BACKEND=scalar` (or `neon`, `neon-dotprod`, `avx2`) before the first call to force a backend.
-* **Floating point.** Kernels accumulate in `f32`; `f16` and `bf16` inputs are widened to `f32` exactly first. SIMD kernels add in a different order from a sequential loop, so the last bits can differ from it.
+* **Floating point.** Kernels accumulate in `f32`; `f16` and `bf16` inputs are widened to `f32` exactly first. SIMD kernels add in a different order from a sequential loop, so the last bits can differ from it. Measured on the M1, the worst f32 dot-product error over 20 random trials stayed below one f32 epsilon of Σ|a·b| up to 1536 dimensions and reached 20 epsilon for a million positive terms; a sequential f32 loop reached 1440. Libraries that accumulate f32 in f64, such as NumKong, are more accurate on very long vectors ([measurements](docs/perf-log/2026-12-20_apple-m1_vs-numkong/)).
 * **Integers.** Narrow SIMD lanes are flushed into a 64-bit total long before any can overflow (every 65,536 elements for `i8`, every 32,768 bytes for NEON Hamming), so `dot_i8`, `l2sq_i8` and `hamming_bits` are exact for any length.
 * **Cosine.** `1 - cos(a, b)` clamped to `[0, 2]`; `0` when both vectors are zero, `1` when exactly one is, NaN if an input contains NaN.
 * **Lengths.** Every function panics in Rust (raises `ValueError` in Python) when the two inputs differ in length.
@@ -93,13 +93,17 @@ These were measured on an Apple M1 at 1536 dimensions, with one run on a machine
 | f32 cosine | 234 ns | 464 ns |
 | hamming (1024 bytes) | 21 ns | 40 ns |
 
-SimSIMD 6.5.16 runs a single FMA dependency chain in its NEON f32 kernels, while neondist keeps four. On the M1, SimSIMD's bf16 and i8 kernels fall back to portable C, because they require FEAT_BF16 and I8MM, which the M1 lacks, so those rows are left out here. NumKong, SimSIMD's successor, has not been compared yet.
+SimSIMD 6.5.16 runs a single FMA dependency chain in its NEON f32 kernels, while neondist keeps four. On the M1, SimSIMD's bf16 and i8 kernels fall back to portable C, because they require FEAT_BF16 and I8MM, which the M1 lacks, so those rows are left out here.
+
+Against NumKong 7.8.7, SimSIMD's successor, neondist was faster in every kernel at 768 and 1536 dimensions in two runs, but those runs were on a heavily loaded M1, so only the ordering is reported until an idle run replaces them. Part of the f32 gap is a trade: NumKong accumulates f32 in f64. For f16, bf16, i8 and Hamming neondist was faster with equal or lower error, and its 64-bit integer results stay exact on vectors long enough to overflow NumKong's 32-bit ones ([measurements](docs/perf-log/2026-12-20_apple-m1_vs-numkong/)).
 
 Reproduce with:
 
 ```bash
 cargo bench -p neondist                                  # every backend, every kernel
 cargo bench -p neondist-compare --bench vs_simsimd       # against SimSIMD (builds its C code)
+cargo bench -p neondist-compare --bench vs_numkong       # against NumKong (builds its C code)
+cargo run --release -p neondist-compare --example accuracy   # rounding error and integer limits vs NumKong
 cargo run --release --example throughput                 # GB/s from L1 to DRAM
 ```
 
@@ -126,10 +130,11 @@ The tests run every kernel of every available backend against an `f64`/`i64` ref
 
 1. Benchmark and tune the AVX2 kernels on x86 hardware; add AVX-512 (VNNI for i8, VPOPCNTDQ for hamming).
 2. Close the open questions in the perf log: unrolling and load pairing on M1, f16 conversion cost, i8 throughput dips.
-3. One-to-many and many-to-many kernels that block for cache instead of looping over pairs.
-4. Compare against NumKong, FAISS and BLAS `sgemv` for the one-to-many case.
-5. Wheels for PyPI (maturin-action) and a crates.io release.
-6. SVE/SVE2 kernels (Graviton 3/4) and a `no_std` build with compile-time dispatch.
+3. An f32 mode that accumulates in f64, to reach NumKong's accuracy on long vectors without its speed cost.
+4. One-to-many and many-to-many kernels that block for cache instead of looping over pairs.
+5. Compare against NumKong, FAISS and BLAS `sgemv` for the one-to-many case.
+6. Wheels for PyPI (maturin-action) and a crates.io release.
+7. SVE/SVE2 kernels (Graviton 3/4) and a `no_std` build with compile-time dispatch.
 
 ## License
 
