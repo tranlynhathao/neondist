@@ -93,3 +93,23 @@ def test_errors():
         neondist.hamming(a, a)
     with pytest.raises(ValueError, match="unknown metric"):
         neondist.cdist(a[None, :], a[None, :], metric="manhattan")
+
+
+# (1, 30000) and (40, 2000) split y across threads, (3000, 9) splits x, the rest run on one thread.
+@pytest.mark.parametrize("shape", [(1, 30000), (40, 2000), (3000, 9), (3, 50), (0, 5), (5, 0)])
+@pytest.mark.parametrize("metric", ["dot", "l2sq", "cosine"])
+def test_cdist_matches_pairwise_bit_for_bit(shape, metric):
+    # Every threading split of cdist must give the pairwise kernel's exact value.
+    m, n = shape
+    x = RNG.standard_normal((m, 96)).astype(np.float32)
+    y = RNG.standard_normal((n, 96)).astype(np.float32)
+    got = neondist.cdist(x, y, metric=metric)
+    fn = getattr(neondist, metric)
+    want = np.array([[fn(a, b) for b in y] for a in x], dtype=np.float32).reshape(m, n)
+    np.testing.assert_array_equal(got, want)
+
+
+def test_cdist_zero_columns():
+    x, y = np.ones((2, 0), np.float32), np.ones((3, 0), np.float32)
+    np.testing.assert_array_equal(neondist.cdist(x, y, metric="dot"), np.zeros((2, 3)))
+    np.testing.assert_array_equal(neondist.cdist(x, y, metric="cosine"), np.zeros((2, 3)))

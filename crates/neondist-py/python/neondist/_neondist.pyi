@@ -24,6 +24,7 @@ def cdist(x: npt.NDArray[np.generic], y: npt.NDArray[np.generic], metric: _Metri
     """All-pairs distances between the rows of x (m, d) and y (n, d); returns (m, n).
 
     float32 for float inputs and int8 cosine; int64 for int8 dot/l2sq and uint8 hamming.
+    Each cell equals the pairwise function on that pair of rows.
     Releases the GIL and runs on all cores for large inputs.
     """
 
