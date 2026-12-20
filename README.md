@@ -167,7 +167,7 @@ cd fuzz && cargo +nightly fuzz run matrix -- -max_total_time=300
 ## Roadmap
 
 1. Benchmark and tune the AVX2 kernels on x86 hardware, with four-row AVX2 kernels for i8 and Hamming; add AVX-512 (VNNI for i8, VPOPCNTDQ for hamming).
-2. i8 tiles of several queries and faster bf16 widening, for the all-pairs cases where NumKong leads.
+2. The last few percent in bf16 and i8 all-pairs, where NumKong leads by up to 7% (two-query i8 tiles were tried and were slower on the M1).
 3. An f32 mode that accumulates in f64, to reach NumKong's accuracy on long vectors without its speed cost.
 4. Close the open questions in the perf log: unrolling and load pairing on M1, f16 conversion cost, i8 throughput dips, and why four row streams from DRAM are slower than two.
 5. Compare against FAISS and BLAS `sgemv` for the one-to-many case.

@@ -90,10 +90,14 @@ Hence the f32 all-pairs kernels take the first query over each block of rows, wh
 
 A 192 KB block fits only in L2. A 32 KB block fits the L1 data cache of nearly every current core: 32 KB or more on x86, 64 to 128 KB on Apple cores. f16 and bf16 changed little (17 to 21 Gelem/s at every size). One 48 KB i8 run fell to 25.9 while the load average was 12, and is left out of the table. neondist now uses 32 KB.
 
+### Tried and dropped: two queries per pass for i8
+
+[`i8_tile.txt`](i8_tile.txt): a kernel taking two queries and four rows per pass needs 12 loads for 16 `SDOT`s, where the four-row kernel needs 10 loads for 8. On 32 queries it ran at 89 Gelem/s against 97 for the four-row kernel in the same runs, so it was dropped. The assembly had no spills. At 97 Gelem/s the four-row kernel issues about 1.9 `SDOT`s per cycle at 3.2 GHz, and NumKong's 103 to 104 is just above 2 per cycle. An `SDOT` throughput of two per cycle on the M1's performance cores would explain both numbers, and would mean that fewer loads cannot help; this was not checked against a reference.
+
 ## What this does not show
 
 * Speed on x86. The AVX2 four-row kernels are untimed: f32, f16 and bf16 take two rows per pass, and i8 and Hamming call the pairwise kernels four times.
 * Multi-thread scaling of the library itself; only Python `cdist` uses threads.
 * Absolute numbers on an idle machine. The ratios rest on interleaved rounds, and absolute throughput may be higher when the machine is idle.
 
-Open questions: f16 kernels that use `FMLAL` where FEAT_FHM exists (the M1 has it), and i8 tiles that take two or more queries at once, which may explain the remaining NumKong lead at 32 queries.
+Open question at the time: f16 kernels that use `FMLAL` where FEAT_FHM exists (the M1 has it); see the [next session](../2026-12-20_apple-m1_f16-fmlal/).

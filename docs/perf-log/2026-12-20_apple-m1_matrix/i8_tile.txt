@@ -1,0 +1,13 @@
+# Two-query i8 dot tile (dot_i8_2x4_dotprod: 2 queries x 4 rows per pass, 12 loads per 16 SDOTs),
+# tried on top of bfe4000 and dropped. For this run the tile was enabled on neon-dotprod and,
+# by a temporary edit, disabled on neon-fhm, whose i8 kernels are otherwise the same code;
+# so the neon-dotprod column is the tile and the neon-fhm column the four-row kernel.
+# Command (twice): cargo run --release --example backends -- 15 --no-scalar   (i8-dot rows shown)
+15 rounds; load before: 11:38  1 user, load averages: 5.97 7.53 7.84
+Gelem/s, median                       neon  neon-dotprod      neon-fhm
+i8-dot 1x1000x768                    45.85         62.15         62.35
+i8-dot 32x4096x768                   47.23         88.95         97.15
+15 rounds; load before: 11:38  1 user, load averages: 5.10 7.26 7.74
+Gelem/s, median                       neon  neon-dotprod      neon-fhm
+i8-dot 1x1000x768                    46.58         62.72         62.80
+i8-dot 32x4096x768                   46.58         88.49         96.85
