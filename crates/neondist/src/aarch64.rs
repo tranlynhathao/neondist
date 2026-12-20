@@ -368,6 +368,470 @@ unsafe fn hamming_bits(a: *const u8, b: *const u8, n: usize) -> u64 {
     }
 }
 
+// ------------------------------------------------- one query, four rows
+//
+// `*_x4` kernels compare one query `q` with four rows that start `stride`
+// elements apart. Each row keeps the accumulators and the order of additions
+// of the pairwise kernel above, so the results are bit-identical to four
+// pairwise calls; what is shared is the query's loads (and, for f16 and bf16,
+// its widening to f32).
+//
+// The float kernels take `R` rows per pass. Four rows share the most query
+// loads and are fastest while the rows sit in cache. Streaming rows from DRAM
+// on the M1, four concurrent f32 row streams reached about 32 GB/s against
+// about 44 GB/s for one or two, so four-row f32 kernels fell behind the
+// pairwise loop there; `*_x4_stream` takes the four rows as two pairs for
+// that case. f16 and bf16 read half the bytes per element and stay ahead with
+// four rows (docs/perf-log/2026-12-20_apple-m1_matrix).
+
+/// Zero-padded copy of the last `rem < 4` elements of one vector.
+#[inline(always)]
+unsafe fn tail1<T: Copy + Default>(p: *const T, rem: usize) -> [T; 4] {
+    let mut t = [T::default(); 4];
+    unsafe { core::ptr::copy_nonoverlapping(p, t.as_mut_ptr(), rem) };
+    t
+}
+
+#[inline(always)]
+unsafe fn rows4<T>(r: *const T, stride: usize) -> [*const T; 4] {
+    unsafe { [r, r.add(stride), r.add(2 * stride), r.add(3 * stride)] }
+}
+
+macro_rules! float_kernels_rows {
+    ($T:ty, $load:ident, $dot:ident, $l2sq:ident, $cos:ident) => {
+        #[target_feature(enable = "neon")]
+        unsafe fn $dot<const R: usize>(q: *const $T, rows: [*const $T; R], n: usize) -> [f32; R] {
+            unsafe {
+                let mut s = [[vdupq_n_f32(0.0); 4]; R];
+                let mut i = 0;
+                while i + 16 <= n {
+                    let x = [
+                        $load(q.add(i)),
+                        $load(q.add(i + 4)),
+                        $load(q.add(i + 8)),
+                        $load(q.add(i + 12)),
+                    ];
+                    for k in 0..R {
+                        for j in 0..4 {
+                            s[k][j] = vfmaq_f32(s[k][j], x[j], $load(rows[k].add(i + 4 * j)));
+                        }
+                    }
+                    i += 16;
+                }
+                while i + 4 <= n {
+                    let x = $load(q.add(i));
+                    for k in 0..R {
+                        s[k][0] = vfmaq_f32(s[k][0], x, $load(rows[k].add(i)));
+                    }
+                    i += 4;
+                }
+                if i < n {
+                    let x = $load(tail1(q.add(i), n - i).as_ptr());
+                    for k in 0..R {
+                        let y = $load(tail1(rows[k].add(i), n - i).as_ptr());
+                        s[k][0] = vfmaq_f32(s[k][0], x, y);
+                    }
+                }
+                s.map(|[s0, s1, s2, s3]| {
+                    vaddvq_f32(vaddq_f32(vaddq_f32(s0, s1), vaddq_f32(s2, s3)))
+                })
+            }
+        }
+
+        #[target_feature(enable = "neon")]
+        unsafe fn $l2sq<const R: usize>(q: *const $T, rows: [*const $T; R], n: usize) -> [f32; R] {
+            unsafe {
+                let mut s = [[vdupq_n_f32(0.0); 4]; R];
+                let mut i = 0;
+                while i + 16 <= n {
+                    let x = [
+                        $load(q.add(i)),
+                        $load(q.add(i + 4)),
+                        $load(q.add(i + 8)),
+                        $load(q.add(i + 12)),
+                    ];
+                    for k in 0..R {
+                        for j in 0..4 {
+                            let d = vsubq_f32(x[j], $load(rows[k].add(i + 4 * j)));
+                            s[k][j] = vfmaq_f32(s[k][j], d, d);
+                        }
+                    }
+                    i += 16;
+                }
+                while i + 4 <= n {
+                    let x = $load(q.add(i));
+                    for k in 0..R {
+                        let d = vsubq_f32(x, $load(rows[k].add(i)));
+                        s[k][0] = vfmaq_f32(s[k][0], d, d);
+                    }
+                    i += 4;
+                }
+                if i < n {
+                    let x = $load(tail1(q.add(i), n - i).as_ptr());
+                    for k in 0..R {
+                        let d = vsubq_f32(x, $load(tail1(rows[k].add(i), n - i).as_ptr()));
+                        s[k][0] = vfmaq_f32(s[k][0], d, d);
+                    }
+                }
+                s.map(|[s0, s1, s2, s3]| {
+                    vaddvq_f32(vaddq_f32(vaddq_f32(s0, s1), vaddq_f32(s2, s3)))
+                })
+            }
+        }
+
+        #[target_feature(enable = "neon")]
+        unsafe fn $cos<const R: usize>(q: *const $T, rows: [*const $T; R], n: usize) -> [f32; R] {
+            unsafe {
+                let z = vdupq_n_f32(0.0);
+                let (mut aa0, mut aa1) = (z, z);
+                let mut ab = [[z; 2]; R];
+                let mut bb = [[z; 2]; R];
+                let mut i = 0;
+                while i + 8 <= n {
+                    let x0 = $load(q.add(i));
+                    let x1 = $load(q.add(i + 4));
+                    aa0 = vfmaq_f32(aa0, x0, x0);
+                    aa1 = vfmaq_f32(aa1, x1, x1);
+                    for k in 0..R {
+                        let y0 = $load(rows[k].add(i));
+                        let y1 = $load(rows[k].add(i + 4));
+                        ab[k][0] = vfmaq_f32(ab[k][0], x0, y0);
+                        ab[k][1] = vfmaq_f32(ab[k][1], x1, y1);
+                        bb[k][0] = vfmaq_f32(bb[k][0], y0, y0);
+                        bb[k][1] = vfmaq_f32(bb[k][1], y1, y1);
+                    }
+                    i += 8;
+                }
+                while i < n {
+                    let full = i + 4 <= n;
+                    let x = if full {
+                        $load(q.add(i))
+                    } else {
+                        $load(tail1(q.add(i), n - i).as_ptr())
+                    };
+                    aa0 = vfmaq_f32(aa0, x, x);
+                    for k in 0..R {
+                        let y = if full {
+                            $load(rows[k].add(i))
+                        } else {
+                            $load(tail1(rows[k].add(i), n - i).as_ptr())
+                        };
+                        ab[k][0] = vfmaq_f32(ab[k][0], x, y);
+                        bb[k][0] = vfmaq_f32(bb[k][0], y, y);
+                    }
+                    i += 4;
+                }
+                let aa = vaddvq_f32(vaddq_f32(aa0, aa1)) as f64;
+                core::array::from_fn(|k| {
+                    cosine_from_parts(
+                        vaddvq_f32(vaddq_f32(ab[k][0], ab[k][1])) as f64,
+                        aa,
+                        vaddvq_f32(vaddq_f32(bb[k][0], bb[k][1])) as f64,
+                    )
+                })
+            }
+        }
+    };
+}
+
+float_kernels_rows!(f32, load_f32, dot_f32_rows, l2sq_f32_rows, cosine_f32_rows);
+float_kernels_rows!(f16, load_f16, dot_f16_rows, l2sq_f16_rows, cosine_f16_rows);
+float_kernels_rows!(
+    bf16,
+    load_bf16,
+    dot_bf16_rows,
+    l2sq_bf16_rows,
+    cosine_bf16_rows
+);
+
+/// Defines `*_x4` kernels from `R`-row kernels, `R` being 2 or 4.
+macro_rules! x4_from_rows {
+    ($( $name:ident($T:ty) = $rows:ident::<$r:tt>; )*) => {$(
+        #[target_feature(enable = "neon")]
+        unsafe fn $name(q: *const $T, r: *const $T, stride: usize, n: usize) -> [f32; 4] {
+            x4_from_rows!(@call $r, $rows, q, r, stride, n)
+        }
+    )*};
+    (@call 4, $rows:ident, $q:ident, $r:ident, $stride:ident, $n:ident) => {
+        unsafe { $rows::<4>($q, rows4($r, $stride), $n) }
+    };
+    (@call 2, $rows:ident, $q:ident, $r:ident, $stride:ident, $n:ident) => {
+        unsafe {
+            let [a, b] = $rows::<2>($q, [$r, $r.add($stride)], $n);
+            let [c, d] = $rows::<2>($q, [$r.add(2 * $stride), $r.add(3 * $stride)], $n);
+            [a, b, c, d]
+        }
+    };
+}
+
+x4_from_rows! {
+    dot_f32_x4(f32) = dot_f32_rows::<4>;
+    l2sq_f32_x4(f32) = l2sq_f32_rows::<4>;
+    cosine_f32_x4(f32) = cosine_f32_rows::<4>;
+    dot_f32_x4_stream(f32) = dot_f32_rows::<2>;
+    l2sq_f32_x4_stream(f32) = l2sq_f32_rows::<2>;
+    cosine_f32_x4_stream(f32) = cosine_f32_rows::<2>;
+    dot_f16_x4(f16) = dot_f16_rows::<4>;
+    l2sq_f16_x4(f16) = l2sq_f16_rows::<4>;
+    cosine_f16_x4(f16) = cosine_f16_rows::<4>;
+    dot_bf16_x4(bf16) = dot_bf16_rows::<4>;
+    l2sq_bf16_x4(bf16) = l2sq_bf16_rows::<4>;
+    cosine_bf16_x4(bf16) = cosine_bf16_rows::<4>;
+}
+
+// i8 and binary: integer sums are exact, so only overflow bounds matter. The
+// per-lane bounds are those of the pairwise kernels: each row has its own
+// accumulators, flushed every `CHUNK` (`CHUNK_BITS`) elements.
+
+#[target_feature(enable = "neon")]
+unsafe fn dot_i8_x4(q: *const i8, r: *const i8, stride: usize, n: usize) -> [i64; 4] {
+    let full = n & !15;
+    let mut total = [0_i64; 4];
+    let mut i = 0;
+    unsafe {
+        let rows = rows4(r, stride);
+        while i < full {
+            let end = full.min(i + CHUNK);
+            let mut s = [[vdupq_n_s32(0); 2]; 4];
+            while i < end {
+                let x = vld1q_s8(q.add(i));
+                let xl = vget_low_s8(x);
+                for k in 0..4 {
+                    let y = vld1q_s8(rows[k].add(i));
+                    s[k][0] = vpadalq_s16(s[k][0], vmull_s8(xl, vget_low_s8(y)));
+                    s[k][1] = vpadalq_s16(s[k][1], vmull_high_s8(x, y));
+                }
+                i += 16;
+            }
+            for k in 0..4 {
+                total[k] += vaddlvq_s32(s[k][0]) + vaddlvq_s32(s[k][1]);
+            }
+        }
+        for k in 0..4 {
+            total[k] += crate::scalar::dot_i8(q.add(i), rows[k].add(i), n - i);
+        }
+    }
+    total
+}
+
+#[target_feature(enable = "neon")]
+unsafe fn l2sq_i8_x4(q: *const i8, r: *const i8, stride: usize, n: usize) -> [u64; 4] {
+    let full = n & !15;
+    let mut total = [0_u64; 4];
+    let mut i = 0;
+    unsafe {
+        let rows = rows4(r, stride);
+        while i < full {
+            let end = full.min(i + CHUNK);
+            let mut s = [[vdupq_n_u32(0); 2]; 4];
+            while i < end {
+                let x = vld1q_s8(q.add(i));
+                for k in 0..4 {
+                    let d = vreinterpretq_u8_s8(vabdq_s8(x, vld1q_s8(rows[k].add(i))));
+                    s[k][0] = vpadalq_u16(s[k][0], vmull_u8(vget_low_u8(d), vget_low_u8(d)));
+                    s[k][1] = vpadalq_u16(s[k][1], vmull_high_u8(d, d));
+                }
+                i += 16;
+            }
+            for k in 0..4 {
+                total[k] += vaddlvq_u32(s[k][0]) + vaddlvq_u32(s[k][1]);
+            }
+        }
+        for k in 0..4 {
+            total[k] += crate::scalar::l2sq_i8(q.add(i), rows[k].add(i), n - i);
+        }
+    }
+    total
+}
+
+#[target_feature(enable = "neon")]
+unsafe fn cosine_i8_x4(q: *const i8, r: *const i8, stride: usize, n: usize) -> [f32; 4] {
+    let full = n & !15;
+    let mut aa = 0_i64;
+    let (mut ab, mut bb) = ([0_i64; 4], [0_i64; 4]);
+    let mut i = 0;
+    unsafe {
+        let rows = rows4(r, stride);
+        while i < full {
+            let end = full.min(i + CHUNK);
+            let z = vdupq_n_s32(0);
+            let (mut aa0, mut aa1) = (z, z);
+            let (mut sab, mut sbb) = ([[z; 2]; 4], [[z; 2]; 4]);
+            while i < end {
+                let x = vld1q_s8(q.add(i));
+                let xl = vget_low_s8(x);
+                aa0 = vpadalq_s16(aa0, vmull_s8(xl, xl));
+                aa1 = vpadalq_s16(aa1, vmull_high_s8(x, x));
+                for k in 0..4 {
+                    let y = vld1q_s8(rows[k].add(i));
+                    let yl = vget_low_s8(y);
+                    sab[k][0] = vpadalq_s16(sab[k][0], vmull_s8(xl, yl));
+                    sab[k][1] = vpadalq_s16(sab[k][1], vmull_high_s8(x, y));
+                    sbb[k][0] = vpadalq_s16(sbb[k][0], vmull_s8(yl, yl));
+                    sbb[k][1] = vpadalq_s16(sbb[k][1], vmull_high_s8(y, y));
+                }
+                i += 16;
+            }
+            aa += vaddlvq_s32(aa0) + vaddlvq_s32(aa1);
+            for k in 0..4 {
+                ab[k] += vaddlvq_s32(sab[k][0]) + vaddlvq_s32(sab[k][1]);
+                bb[k] += vaddlvq_s32(sbb[k][0]) + vaddlvq_s32(sbb[k][1]);
+            }
+        }
+        for j in i..n {
+            let x = *q.add(j) as i64;
+            aa += x * x;
+            for k in 0..4 {
+                let y = *rows[k].add(j) as i64;
+                ab[k] += x * y;
+                bb[k] += y * y;
+            }
+        }
+    }
+    [0, 1, 2, 3].map(|k| cosine_from_parts(ab[k] as f64, aa as f64, bb[k] as f64))
+}
+
+#[target_feature(enable = "neon,dotprod")]
+unsafe fn dot_i8_x4_dotprod(q: *const i8, r: *const i8, stride: usize, n: usize) -> [i64; 4] {
+    let full = n & !31;
+    let mut total = [0_i64; 4];
+    let mut i = 0;
+    unsafe {
+        let rows = rows4(r, stride);
+        while i < full {
+            let end = full.min(i + CHUNK);
+            let mut s = [[vdupq_n_s32(0); 2]; 4];
+            while i < end {
+                let x0 = vld1q_s8(q.add(i));
+                let x1 = vld1q_s8(q.add(i + 16));
+                for k in 0..4 {
+                    s[k][0] = vdotq_s32(s[k][0], x0, vld1q_s8(rows[k].add(i)));
+                    s[k][1] = vdotq_s32(s[k][1], x1, vld1q_s8(rows[k].add(i + 16)));
+                }
+                i += 32;
+            }
+            for k in 0..4 {
+                total[k] += vaddlvq_s32(s[k][0]) + vaddlvq_s32(s[k][1]);
+            }
+        }
+        for k in 0..4 {
+            total[k] += crate::scalar::dot_i8(q.add(i), rows[k].add(i), n - i);
+        }
+    }
+    total
+}
+
+#[target_feature(enable = "neon,dotprod")]
+unsafe fn l2sq_i8_x4_dotprod(q: *const i8, r: *const i8, stride: usize, n: usize) -> [u64; 4] {
+    let full = n & !31;
+    let mut total = [0_u64; 4];
+    let mut i = 0;
+    unsafe {
+        let rows = rows4(r, stride);
+        while i < full {
+            let end = full.min(i + CHUNK);
+            let mut s = [[vdupq_n_u32(0); 2]; 4];
+            while i < end {
+                let x0 = vld1q_s8(q.add(i));
+                let x1 = vld1q_s8(q.add(i + 16));
+                for k in 0..4 {
+                    let d0 = vreinterpretq_u8_s8(vabdq_s8(x0, vld1q_s8(rows[k].add(i))));
+                    let d1 = vreinterpretq_u8_s8(vabdq_s8(x1, vld1q_s8(rows[k].add(i + 16))));
+                    s[k][0] = vdotq_u32(s[k][0], d0, d0);
+                    s[k][1] = vdotq_u32(s[k][1], d1, d1);
+                }
+                i += 32;
+            }
+            for k in 0..4 {
+                total[k] += vaddlvq_u32(s[k][0]) + vaddlvq_u32(s[k][1]);
+            }
+        }
+        for k in 0..4 {
+            total[k] += crate::scalar::l2sq_i8(q.add(i), rows[k].add(i), n - i);
+        }
+    }
+    total
+}
+
+#[target_feature(enable = "neon,dotprod")]
+unsafe fn cosine_i8_x4_dotprod(q: *const i8, r: *const i8, stride: usize, n: usize) -> [f32; 4] {
+    let full = n & !31;
+    let mut aa = 0_i64;
+    let (mut ab, mut bb) = ([0_i64; 4], [0_i64; 4]);
+    let mut i = 0;
+    unsafe {
+        let rows = rows4(r, stride);
+        while i < full {
+            let end = full.min(i + CHUNK);
+            let z = vdupq_n_s32(0);
+            let (mut aa0, mut aa1) = (z, z);
+            let (mut sab, mut sbb) = ([[z; 2]; 4], [[z; 2]; 4]);
+            while i < end {
+                let x0 = vld1q_s8(q.add(i));
+                let x1 = vld1q_s8(q.add(i + 16));
+                aa0 = vdotq_s32(aa0, x0, x0);
+                aa1 = vdotq_s32(aa1, x1, x1);
+                for k in 0..4 {
+                    let y0 = vld1q_s8(rows[k].add(i));
+                    let y1 = vld1q_s8(rows[k].add(i + 16));
+                    sab[k][0] = vdotq_s32(sab[k][0], x0, y0);
+                    sab[k][1] = vdotq_s32(sab[k][1], x1, y1);
+                    sbb[k][0] = vdotq_s32(sbb[k][0], y0, y0);
+                    sbb[k][1] = vdotq_s32(sbb[k][1], y1, y1);
+                }
+                i += 32;
+            }
+            aa += vaddlvq_s32(aa0) + vaddlvq_s32(aa1);
+            for k in 0..4 {
+                ab[k] += vaddlvq_s32(sab[k][0]) + vaddlvq_s32(sab[k][1]);
+                bb[k] += vaddlvq_s32(sbb[k][0]) + vaddlvq_s32(sbb[k][1]);
+            }
+        }
+        for j in i..n {
+            let x = *q.add(j) as i64;
+            aa += x * x;
+            for k in 0..4 {
+                let y = *rows[k].add(j) as i64;
+                ab[k] += x * y;
+                bb[k] += y * y;
+            }
+        }
+    }
+    [0, 1, 2, 3].map(|k| cosine_from_parts(ab[k] as f64, aa as f64, bb[k] as f64))
+}
+
+#[target_feature(enable = "neon")]
+unsafe fn hamming_bits_x4(q: *const u8, r: *const u8, stride: usize, n: usize) -> [u64; 4] {
+    let full = n & !31;
+    let mut total = [0_u64; 4];
+    let mut i = 0;
+    unsafe {
+        let rows = rows4(r, stride);
+        while i < full {
+            let end = full.min(i + CHUNK_BITS);
+            let mut s = [[vdupq_n_u16(0); 2]; 4];
+            while i < end {
+                let x0 = vld1q_u8(q.add(i));
+                let x1 = vld1q_u8(q.add(i + 16));
+                for k in 0..4 {
+                    let d0 = veorq_u8(x0, vld1q_u8(rows[k].add(i)));
+                    let d1 = veorq_u8(x1, vld1q_u8(rows[k].add(i + 16)));
+                    s[k][0] = vpadalq_u8(s[k][0], vcntq_u8(d0));
+                    s[k][1] = vpadalq_u8(s[k][1], vcntq_u8(d1));
+                }
+                i += 32;
+            }
+            for k in 0..4 {
+                total[k] += vaddlvq_u16(s[k][0]) as u64 + vaddlvq_u16(s[k][1]) as u64;
+            }
+        }
+        for k in 0..4 {
+            total[k] += crate::scalar::hamming_bits(q.add(i), rows[k].add(i), n - i);
+        }
+    }
+    total
+}
+
 // -------------------------------------------------------------- tables
 
 pub(crate) static NEON: Kernels = Kernels {
@@ -385,6 +849,22 @@ pub(crate) static NEON: Kernels = Kernels {
     l2sq_i8,
     cosine_i8,
     hamming_bits,
+    dot_f32_x4,
+    l2sq_f32_x4,
+    cosine_f32_x4,
+    dot_f16_x4,
+    l2sq_f16_x4,
+    cosine_f16_x4,
+    dot_bf16_x4,
+    l2sq_bf16_x4,
+    cosine_bf16_x4,
+    dot_i8_x4,
+    l2sq_i8_x4,
+    cosine_i8_x4,
+    hamming_bits_x4,
+    dot_f32_x4_stream,
+    l2sq_f32_x4_stream,
+    cosine_f32_x4_stream,
 };
 
 pub(crate) static NEON_DOTPROD: Kernels = Kernels {
@@ -392,5 +872,8 @@ pub(crate) static NEON_DOTPROD: Kernels = Kernels {
     dot_i8: dot_i8_dotprod,
     l2sq_i8: l2sq_i8_dotprod,
     cosine_i8: cosine_i8_dotprod,
+    dot_i8_x4: dot_i8_x4_dotprod,
+    l2sq_i8_x4: l2sq_i8_x4_dotprod,
+    cosine_i8_x4: cosine_i8_x4_dotprod,
     ..NEON
 };

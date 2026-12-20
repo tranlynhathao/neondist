@@ -6,6 +6,8 @@
 
 use core::slice;
 
+use half::{bf16, f16};
+
 use crate::cosine_from_parts;
 
 /// # Safety
@@ -80,4 +82,20 @@ pub(crate) unsafe fn hamming_bits(a: *const u8, b: *const u8, n: usize) -> u64 {
         .map(|(x, y)| (u64::from_ne_bytes(*x) ^ u64::from_ne_bytes(*y)).count_ones() as u64);
     let bytes = ra.iter().zip(rb).map(|(x, y)| (x ^ y).count_ones() as u64);
     words.sum::<u64>() + bytes.sum::<u64>()
+}
+
+x4_by_pairs! {
+    dot_f32_x4(f32) -> f32 = dot::<f32>;
+    l2sq_f32_x4(f32) -> f32 = l2sq::<f32>;
+    cosine_f32_x4(f32) -> f32 = cosine::<f32>;
+    dot_f16_x4(f16) -> f32 = dot::<f16>;
+    l2sq_f16_x4(f16) -> f32 = l2sq::<f16>;
+    cosine_f16_x4(f16) -> f32 = cosine::<f16>;
+    dot_bf16_x4(bf16) -> f32 = dot::<bf16>;
+    l2sq_bf16_x4(bf16) -> f32 = l2sq::<bf16>;
+    cosine_bf16_x4(bf16) -> f32 = cosine::<bf16>;
+    dot_i8_x4(i8) -> i64 = dot_i8;
+    l2sq_i8_x4(i8) -> u64 = l2sq_i8;
+    cosine_i8_x4(i8) -> f32 = cosine_i8;
+    hamming_bits_x4(u8) -> u64 = hamming_bits;
 }

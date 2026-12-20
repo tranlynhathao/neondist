@@ -300,6 +300,195 @@ unsafe fn hamming_bits(a: *const u8, b: *const u8, n: usize) -> u64 {
     }
 }
 
+// ------------------------------------------------- one query, four rows
+//
+// AVX2 has 16 vector registers, too few for four rows with four accumulators
+// each, so the float kernels compare the query with two rows at a time. Each
+// row keeps the accumulators and the order of additions of the pairwise
+// kernel above, so the results are bit-identical to pairwise calls.
+
+/// Zero-padded copy of the last `rem < 8` elements of one vector.
+#[inline(always)]
+unsafe fn tail1<T: Copy + Default>(p: *const T, rem: usize) -> [T; 8] {
+    let mut t = [T::default(); 8];
+    unsafe { core::ptr::copy_nonoverlapping(p, t.as_mut_ptr(), rem) };
+    t
+}
+
+macro_rules! float_kernels_x4 {
+    ($T:ty, $load:ident, $dot:ident, $l2sq:ident, $cos:ident) => {
+        #[target_feature(enable = "avx2,fma,f16c")]
+        unsafe fn $dot(q: *const $T, r: *const $T, stride: usize, n: usize) -> [f32; 4] {
+            #[target_feature(enable = "avx2,fma,f16c")]
+            unsafe fn two(q: *const $T, rows: [*const $T; 2], n: usize) -> [f32; 2] {
+                unsafe {
+                    let mut s = [[_mm256_setzero_ps(); 4]; 2];
+                    let mut i = 0;
+                    while i + 32 <= n {
+                        let x = [
+                            $load(q.add(i)),
+                            $load(q.add(i + 8)),
+                            $load(q.add(i + 16)),
+                            $load(q.add(i + 24)),
+                        ];
+                        for k in 0..2 {
+                            for j in 0..4 {
+                                let y = $load(rows[k].add(i + 8 * j));
+                                s[k][j] = _mm256_fmadd_ps(x[j], y, s[k][j]);
+                            }
+                        }
+                        i += 32;
+                    }
+                    while i + 8 <= n {
+                        let x = $load(q.add(i));
+                        for k in 0..2 {
+                            s[k][0] = _mm256_fmadd_ps(x, $load(rows[k].add(i)), s[k][0]);
+                        }
+                        i += 8;
+                    }
+                    if i < n {
+                        let x = $load(tail1(q.add(i), n - i).as_ptr());
+                        for k in 0..2 {
+                            let y = $load(tail1(rows[k].add(i), n - i).as_ptr());
+                            s[k][0] = _mm256_fmadd_ps(x, y, s[k][0]);
+                        }
+                    }
+                    s.map(|[s0, s1, s2, s3]| {
+                        hsum_ps(_mm256_add_ps(_mm256_add_ps(s0, s1), _mm256_add_ps(s2, s3)))
+                    })
+                }
+            }
+            unsafe {
+                let [d0, d1] = two(q, [r, r.add(stride)], n);
+                let [d2, d3] = two(q, [r.add(2 * stride), r.add(3 * stride)], n);
+                [d0, d1, d2, d3]
+            }
+        }
+
+        #[target_feature(enable = "avx2,fma,f16c")]
+        unsafe fn $l2sq(q: *const $T, r: *const $T, stride: usize, n: usize) -> [f32; 4] {
+            #[target_feature(enable = "avx2,fma,f16c")]
+            unsafe fn two(q: *const $T, rows: [*const $T; 2], n: usize) -> [f32; 2] {
+                unsafe {
+                    let mut s = [[_mm256_setzero_ps(); 4]; 2];
+                    let mut i = 0;
+                    while i + 32 <= n {
+                        let x = [
+                            $load(q.add(i)),
+                            $load(q.add(i + 8)),
+                            $load(q.add(i + 16)),
+                            $load(q.add(i + 24)),
+                        ];
+                        for k in 0..2 {
+                            for j in 0..4 {
+                                let d = _mm256_sub_ps(x[j], $load(rows[k].add(i + 8 * j)));
+                                s[k][j] = _mm256_fmadd_ps(d, d, s[k][j]);
+                            }
+                        }
+                        i += 32;
+                    }
+                    while i + 8 <= n {
+                        let x = $load(q.add(i));
+                        for k in 0..2 {
+                            let d = _mm256_sub_ps(x, $load(rows[k].add(i)));
+                            s[k][0] = _mm256_fmadd_ps(d, d, s[k][0]);
+                        }
+                        i += 8;
+                    }
+                    if i < n {
+                        let x = $load(tail1(q.add(i), n - i).as_ptr());
+                        for k in 0..2 {
+                            let d = _mm256_sub_ps(x, $load(tail1(rows[k].add(i), n - i).as_ptr()));
+                            s[k][0] = _mm256_fmadd_ps(d, d, s[k][0]);
+                        }
+                    }
+                    s.map(|[s0, s1, s2, s3]| {
+                        hsum_ps(_mm256_add_ps(_mm256_add_ps(s0, s1), _mm256_add_ps(s2, s3)))
+                    })
+                }
+            }
+            unsafe {
+                let [d0, d1] = two(q, [r, r.add(stride)], n);
+                let [d2, d3] = two(q, [r.add(2 * stride), r.add(3 * stride)], n);
+                [d0, d1, d2, d3]
+            }
+        }
+
+        #[target_feature(enable = "avx2,fma,f16c")]
+        unsafe fn $cos(q: *const $T, r: *const $T, stride: usize, n: usize) -> [f32; 4] {
+            #[target_feature(enable = "avx2,fma,f16c")]
+            unsafe fn two(q: *const $T, rows: [*const $T; 2], n: usize) -> [f32; 2] {
+                unsafe {
+                    let z = _mm256_setzero_ps();
+                    let (mut aa0, mut aa1) = (z, z);
+                    let (mut ab, mut bb) = ([[z; 2]; 2], [[z; 2]; 2]);
+                    let mut i = 0;
+                    while i + 16 <= n {
+                        let x0 = $load(q.add(i));
+                        let x1 = $load(q.add(i + 8));
+                        aa0 = _mm256_fmadd_ps(x0, x0, aa0);
+                        aa1 = _mm256_fmadd_ps(x1, x1, aa1);
+                        for k in 0..2 {
+                            let y0 = $load(rows[k].add(i));
+                            let y1 = $load(rows[k].add(i + 8));
+                            ab[k][0] = _mm256_fmadd_ps(x0, y0, ab[k][0]);
+                            ab[k][1] = _mm256_fmadd_ps(x1, y1, ab[k][1]);
+                            bb[k][0] = _mm256_fmadd_ps(y0, y0, bb[k][0]);
+                            bb[k][1] = _mm256_fmadd_ps(y1, y1, bb[k][1]);
+                        }
+                        i += 16;
+                    }
+                    while i < n {
+                        let full = i + 8 <= n;
+                        let x = if full {
+                            $load(q.add(i))
+                        } else {
+                            $load(tail1(q.add(i), n - i).as_ptr())
+                        };
+                        aa0 = _mm256_fmadd_ps(x, x, aa0);
+                        for k in 0..2 {
+                            let y = if full {
+                                $load(rows[k].add(i))
+                            } else {
+                                $load(tail1(rows[k].add(i), n - i).as_ptr())
+                            };
+                            ab[k][0] = _mm256_fmadd_ps(x, y, ab[k][0]);
+                            bb[k][0] = _mm256_fmadd_ps(y, y, bb[k][0]);
+                        }
+                        i += 8;
+                    }
+                    let aa = hsum_ps(_mm256_add_ps(aa0, aa1)) as f64;
+                    [0, 1].map(|k| {
+                        cosine_from_parts(
+                            hsum_ps(_mm256_add_ps(ab[k][0], ab[k][1])) as f64,
+                            aa,
+                            hsum_ps(_mm256_add_ps(bb[k][0], bb[k][1])) as f64,
+                        )
+                    })
+                }
+            }
+            unsafe {
+                let [d0, d1] = two(q, [r, r.add(stride)], n);
+                let [d2, d3] = two(q, [r.add(2 * stride), r.add(3 * stride)], n);
+                [d0, d1, d2, d3]
+            }
+        }
+    };
+}
+
+float_kernels_x4!(f32, load_f32, dot_f32_x4, l2sq_f32_x4, cosine_f32_x4);
+float_kernels_x4!(f16, load_f16, dot_f16_x4, l2sq_f16_x4, cosine_f16_x4);
+float_kernels_x4!(bf16, load_bf16, dot_bf16_x4, l2sq_bf16_x4, cosine_bf16_x4);
+
+// i8 and binary: four calls to the pairwise kernels until dedicated AVX2
+// kernels are written and measured.
+x4_by_pairs! {
+    dot_i8_x4(i8) -> i64 = dot_i8;
+    l2sq_i8_x4(i8) -> u64 = l2sq_i8;
+    cosine_i8_x4(i8) -> f32 = cosine_i8;
+    hamming_bits_x4(u8) -> u64 = hamming_bits;
+}
+
 // -------------------------------------------------------------- tables
 
 pub(crate) static AVX2: Kernels = Kernels {
@@ -317,4 +506,20 @@ pub(crate) static AVX2: Kernels = Kernels {
     l2sq_i8,
     cosine_i8,
     hamming_bits,
+    dot_f32_x4,
+    l2sq_f32_x4,
+    cosine_f32_x4,
+    dot_f16_x4,
+    l2sq_f16_x4,
+    cosine_f16_x4,
+    dot_bf16_x4,
+    l2sq_bf16_x4,
+    cosine_bf16_x4,
+    dot_i8_x4,
+    l2sq_i8_x4,
+    cosine_i8_x4,
+    hamming_bits_x4,
+    dot_f32_x4_stream: dot_f32_x4,
+    l2sq_f32_x4_stream: l2sq_f32_x4,
+    cosine_f32_x4_stream: cosine_f32_x4,
 };
