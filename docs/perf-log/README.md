@@ -15,3 +15,4 @@ Rules that keep the log honest:
 | [2026-12-20 Apple M1, against NumKong](2026-12-20_apple-m1_vs-numkong/) | rounding error and i8 limits vs NumKong 7.8.7; speed ordering on a loaded machine |
 | [2026-12-20 Apple M1, all-pairs kernels](2026-12-20_apple-m1_matrix/) | all-pairs kernels vs a pairwise loop and NumKong's packed matrices (interleaved rounds); `cdist` vs NumPy; rows per pass and cache block size |
 | [2026-12-20 Apple M1, f16 on FMLAL](2026-12-20_apple-m1_f16-fmlal/) | `neon-fhm` against `neon-dotprod` (same bits); all-pairs vs NumKong again with FMLAL |
+| [2026-12-20 Apple M1, f32 in f64](2026-12-20_apple-m1_f32-in-f64/) | `*_f32_f64` kernels: rounding error and speed against NumKong at equal accuracy |

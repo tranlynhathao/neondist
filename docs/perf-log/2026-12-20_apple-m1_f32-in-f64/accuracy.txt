@@ -1,0 +1,34 @@
+# code: 6287315
+# command: cargo run --release -p neondist-compare --example accuracy
+neondist backend: neon-fhm; numkong capabilities: neon, neonhalf, neonsdot, neonfhm; dynamic dispatch: true
+
+## f32 dot, mixed-sign [-1, 1) data, worst of 20 trials
+error in f32 eps relative to sum|a*b|
+        n |      neondist-neon-fhm |       neondist f64 sum |                numkong |         plain f32 loop
+      128 |                  0.183 |                  0.000 |                  0.000 |                  0.608
+     1536 |                  0.102 |                  0.000 |                  0.000 |                  0.393
+    65536 |                  0.101 |                  0.000 |                  0.000 |                  0.368
+  1048576 |                  0.114 |                  0.000 |                  0.000 |                  0.348
+
+## f32 dot, positive [0, 1) data, worst of 20 trials
+error in f32 eps relative to sum|a*b|; relative error in brackets
+        n |      neondist-neon-fhm |       neondist f64 sum |                numkong |         plain f32 loop
+      128 |       0.778 [  9.3e-8] |       0.000 [   0.0e0] |       0.000 [   0.0e0] |       2.653 [  3.2e-7]
+     1536 |       0.861 [  1.0e-7] |       0.000 [ 1.5e-16] |       0.000 [ 4.5e-16] |      10.203 [  1.2e-6]
+    65536 |       2.437 [  2.9e-7] |       0.000 [ 8.9e-16] |       0.000 [ 2.7e-15] |      43.738 [  5.2e-6]
+  1048576 |      20.231 [  2.4e-6] |       0.000 [ 3.1e-15] |       0.000 [ 1.2e-14] |    1440.320 [  1.7e-4]
+
+## f16 and bf16 dot, mixed-sign data, worst of 20 trials
+error in f32 eps relative to sum|a*b| (inputs are exact half values; only accumulation error counts)
+        n |   neondist f16 |    numkong f16 |  neondist bf16 |   numkong bf16
+      128 |          0.142 |          0.165 |          0.106 |          0.136
+     1536 |          0.127 |          0.228 |          0.053 |          0.064
+    65536 |          0.088 |          0.177 |          0.049 |          0.104
+  1048576 |          0.069 |          0.204 |          0.079 |          0.156
+
+## i8 on long vectors of extreme values (a = -128, b = 127)
+        n |        exact dot |     neondist dot |      numkong dot |    neondist l2sq |     numkong l2sq
+     1536 |        -24969216 |        -24969216 |        -24969216 |         99878400 |         99878400
+    65536 |      -1065353216 |      -1065353216 |      -1065353216 |       4261478400 |       4261478400
+   133000 |      -2162048000 |      -2162048000 | 2132919296 (wrong) |       8648325000 | 58390408 (wrong)
+   200003 |      -3251248768 |      -3251248768 | 1043718528 (wrong) |      13005195075 | 120293187 (wrong)

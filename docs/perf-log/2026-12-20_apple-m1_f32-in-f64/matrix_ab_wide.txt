@@ -1,0 +1,39 @@
+# code: 6287315
+# command: cargo run --release -p neondist-compare --example matrix_ab -- 25 wide
+neondist backend: neon-fhm; NumKong capabilities: 0x73; 25 rounds
+load before: 12:05  up 1 day,  1:44, 8 users, load averages: 10.94 9.16 8.56
+case                         candidate                   median                25%..75%      throughput  vs 1st
+f32-dot-f64/1x1000x768       neondist matrix            76.4 us  [    75.9 ..     80.5]   10.05 Gelem/s   1.00x
+f32-dot-f64/1x1000x768       neondist pairwise          97.3 us  [    95.8 ..    101.5]    7.89 Gelem/s   0.78x
+f32-dot-f64/1x1000x768       numkong pairwise          203.4 us  [   202.5 ..    210.0]    3.78 Gelem/s   0.38x
+f32-dot-f64/1x1000x768       numkong packed             80.0 us  [    79.8 ..     84.2]    9.60 Gelem/s   0.95x
+f32-l2sq-f64/1x1000x768      neondist matrix           105.5 us  [   105.1 ..    106.1]    7.28 Gelem/s   1.00x
+f32-l2sq-f64/1x1000x768      neondist pairwise         127.3 us  [   126.9 ..    128.4]    6.03 Gelem/s   0.83x
+f32-l2sq-f64/1x1000x768      numkong pairwise          442.7 us  [   442.1 ..    446.1]    1.73 Gelem/s   0.24x
+f32-cosine-f64/1x1000x768    neondist matrix           115.5 us  [   115.2 ..    118.9]    6.65 Gelem/s   1.00x
+f32-cosine-f64/1x1000x768    neondist pairwise         162.4 us  [   161.8 ..    167.2]    4.73 Gelem/s   0.71x
+f32-cosine-f64/1x1000x768    numkong pairwise          467.8 us  [   467.0 ..    472.9]    1.64 Gelem/s   0.25x
+f32-cosine-f64/1x1000x768    numkong angular            81.4 us  [    80.9 ..     82.9]    9.44 Gelem/s   1.42x
+f32-dot-f64/1x20000x768      neondist matrix          1865.0 us  [  1804.4 ..   1982.8]    8.24 Gelem/s   1.00x
+f32-dot-f64/1x20000x768      neondist pairwise        2049.7 us  [  2029.8 ..   2086.2]    7.49 Gelem/s   0.91x
+f32-dot-f64/1x20000x768      numkong pairwise         4249.1 us  [  4227.6 ..   4296.6]    3.61 Gelem/s   0.44x
+f32-dot-f64/1x20000x768      numkong packed           3977.8 us  [  3838.8 ..   4120.2]    3.86 Gelem/s   0.47x
+f32-l2sq-f64/1x20000x768     neondist matrix          2289.4 us  [  2223.9 ..   2601.5]    6.71 Gelem/s   1.00x
+f32-l2sq-f64/1x20000x768     neondist pairwise        2650.0 us  [  2586.6 ..   2932.6]    5.80 Gelem/s   0.86x
+f32-l2sq-f64/1x20000x768     numkong pairwise         9175.8 us  [  8898.6 ..   9787.0]    1.67 Gelem/s   0.25x
+f32-cosine-f64/1x20000x768   neondist matrix          2588.8 us  [  2503.7 ..   2704.1]    5.93 Gelem/s   1.00x
+f32-cosine-f64/1x20000x768   neondist pairwise        3438.7 us  [  3308.0 ..   3981.7]    4.47 Gelem/s   0.75x
+f32-cosine-f64/1x20000x768   numkong pairwise         9811.4 us  [  9533.9 ..  10124.4]    1.57 Gelem/s   0.26x
+f32-cosine-f64/1x20000x768   numkong angular          4420.7 us  [  4029.1 ..   4999.4]    3.47 Gelem/s   0.59x
+f32-dot-f64/32x4096x768      neondist matrix         10128.6 us  [  9784.9 ..  11365.5]    9.94 Gelem/s   1.00x
+f32-dot-f64/32x4096x768      neondist pairwise       13408.3 us  [ 12909.6 ..  14542.5]    7.51 Gelem/s   0.76x
+f32-dot-f64/32x4096x768      numkong pairwise        28033.8 us  [ 26996.8 ..  29969.5]    3.59 Gelem/s   0.36x
+f32-dot-f64/32x4096x768      numkong packed           9787.8 us  [  9583.9 ..  11053.8]   10.28 Gelem/s   1.03x
+f32-l2sq-f64/32x4096x768     neondist matrix         13998.9 us  [ 13761.9 ..  14442.8]    7.19 Gelem/s   1.00x
+f32-l2sq-f64/32x4096x768     neondist pairwise       17358.0 us  [ 16956.0 ..  19788.8]    5.80 Gelem/s   0.81x
+f32-l2sq-f64/32x4096x768     numkong pairwise        60275.0 us  [ 58864.7 ..  62610.2]    1.67 Gelem/s   0.23x
+f32-cosine-f64/32x4096x768   neondist matrix         15813.5 us  [ 15319.1 ..  17438.3]    6.37 Gelem/s   1.00x
+f32-cosine-f64/32x4096x768   neondist pairwise       22676.4 us  [ 21935.7 ..  24293.3]    4.44 Gelem/s   0.70x
+f32-cosine-f64/32x4096x768   numkong pairwise        65706.0 us  [ 63451.2 ..  74256.0]    1.53 Gelem/s   0.24x
+f32-cosine-f64/32x4096x768   numkong angular         10074.5 us  [  9974.4 ..  11246.2]    9.99 Gelem/s   1.57x
+load after: 12:06  up 1 day,  1:44, 8 users, load averages: 9.24 8.87 8.47
