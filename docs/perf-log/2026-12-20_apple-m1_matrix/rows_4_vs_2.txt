@@ -1,0 +1,66 @@
+# Criterion throughput (median of the estimate) of the all-pairs bench, f32 and f16/bf16 kernels,
+# with every float x4 kernel built from 4-row passes (R=4) and then from two 2-row passes (R=2).
+# Command per variant: cargo bench -p neondist --bench matrix -- '^(f32|f16|bf16)-'
+# Lines: <group>/<m>x<n>x<dim>/<candidate>  Gelem/s
+## R=4 load averages: 4.43 5.91 7.24
+  f32-dot/1x1000x768/matrix          16.497
+  f32-dot/1x1000x768/pairwise        12.204
+  f32-dot/1x20000x768/matrix         7.9479
+  f32-dot/1x20000x768/pairwise       10.646
+  f32-dot/32x4096x768/matrix         15.698
+  f32-dot/32x4096x768/pairwise       10.908
+  f32-l2sq/1x1000x768/matrix         15.683
+  f32-l2sq/1x1000x768/pairwise       12.589
+  f32-l2sq/1x20000x768/matrix        9.3713
+  f32-l2sq/1x20000x768/pairwise      10.934
+  f32-l2sq/32x4096x768/matrix        14.862
+  f32-l2sq/32x4096x768/pairwise      10.657
+  f32-cosine/1x1000x768/matrix       15.303
+  f32-cosine/1x1000x768/pairwise     6.8809
+  f32-cosine/1x20000x768/matrix      8.8084
+  f32-cosine/1x20000x768/pairwise    6.8655
+  f32-cosine/32x4096x768/matrix      15.245
+  f32-cosine/32x4096x768/pairwise    6.8113
+  f16-dot/1x1000x768/matrix          18.077
+  f16-dot/1x1000x768/pairwise        13.847
+  f16-dot/1x20000x768/matrix         18.321
+  f16-dot/1x20000x768/pairwise       11.143
+  f16-dot/32x4096x768/matrix         21.138
+  f16-dot/32x4096x768/pairwise       13.220
+  bf16-dot/1x1000x768/matrix         20.669
+  bf16-dot/1x1000x768/pairwise       14.058
+  bf16-dot/1x20000x768/matrix        18.609
+  bf16-dot/1x20000x768/pairwise      10.981
+  bf16-dot/32x4096x768/matrix        20.073
+  bf16-dot/32x4096x768/pairwise      13.930
+## R=2 load averages: 4.81 5.83 7.13
+  f32-dot/1x1000x768/matrix          14.166
+  f32-dot/1x1000x768/pairwise        12.211
+  f32-dot/1x20000x768/matrix         10.898
+  f32-dot/1x20000x768/pairwise       9.7891
+  f32-dot/32x4096x768/matrix         11.486
+  f32-dot/32x4096x768/pairwise       10.680
+  f32-l2sq/1x1000x768/matrix         13.869
+  f32-l2sq/1x1000x768/pairwise       11.258
+  f32-l2sq/1x20000x768/matrix        11.663
+  f32-l2sq/1x20000x768/pairwise      11.259
+  f32-l2sq/32x4096x768/matrix        14.377
+  f32-l2sq/32x4096x768/pairwise      10.152
+  f32-cosine/1x1000x768/matrix       11.778
+  f32-cosine/1x1000x768/pairwise     7.0745
+  f32-cosine/1x20000x768/matrix      10.986
+  f32-cosine/1x20000x768/pairwise    6.9699
+  f32-cosine/32x4096x768/matrix      11.488
+  f32-cosine/32x4096x768/pairwise    6.7719
+  f16-dot/1x1000x768/matrix          19.174
+  f16-dot/1x1000x768/pairwise        14.036
+  f16-dot/1x20000x768/matrix         18.070
+  f16-dot/1x20000x768/pairwise       13.847
+  f16-dot/32x4096x768/matrix         19.099
+  f16-dot/32x4096x768/pairwise       13.443
+  bf16-dot/1x1000x768/matrix         19.244
+  bf16-dot/1x1000x768/pairwise       13.596
+  bf16-dot/1x20000x768/matrix        17.199
+  bf16-dot/1x20000x768/pairwise      13.723
+  bf16-dot/32x4096x768/matrix        19.139
+  bf16-dot/32x4096x768/pairwise      13.977

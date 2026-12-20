@@ -1,0 +1,86 @@
+# Criterion throughput of the all-pairs kernels for 32 queries x 4096 rows, by cache block size (BLOCK_BYTES).
+# Command per variant: cargo bench -p neondist --bench matrix -- '32x4096x(768|128)/matrix'
+## pass 1 block 192KB load averages: 5.97 8.43 7.89
+  f32-dot/32x4096x768/matrix               14.831 Gelem/s
+  f32-l2sq/32x4096x768/matrix              15.029 Gelem/s
+  f32-cosine/32x4096x768/matrix            14.984 Gelem/s
+  f16-dot/32x4096x768/matrix               20.691 Gelem/s
+  bf16-dot/32x4096x768/matrix              20.093 Gelem/s
+  i8-dot/32x4096x768/matrix                60.560 Gelem/s
+  i8-cosine/32x4096x768/matrix             52.897 Gelem/s
+## pass 1 block 96KB load averages: 5.74 8.18 7.82
+  f32-dot/32x4096x768/matrix               16.828 Gelem/s
+  f32-l2sq/32x4096x768/matrix              20.994 Gelem/s
+  f32-cosine/32x4096x768/matrix            18.243 Gelem/s
+  f16-dot/32x4096x768/matrix               18.339 Gelem/s
+  bf16-dot/32x4096x768/matrix              21.355 Gelem/s
+  i8-dot/32x4096x768/matrix                94.157 Gelem/s
+  i8-cosine/32x4096x768/matrix             57.012 Gelem/s
+## pass 1 block 48KB load averages: 6.68 8.24 7.85
+  f32-dot/32x4096x768/matrix               22.497 Gelem/s
+  f32-l2sq/32x4096x768/matrix              19.301 Gelem/s
+  f32-cosine/32x4096x768/matrix            18.366 Gelem/s
+  f16-dot/32x4096x768/matrix               17.784 Gelem/s
+  bf16-dot/32x4096x768/matrix              19.819 Gelem/s
+  i8-dot/32x4096x768/matrix                92.316 Gelem/s
+  i8-cosine/32x4096x768/matrix             53.297 Gelem/s
+## pass 2 block 192KB load averages: 6.05 7.98 7.77
+  f32-dot/32x4096x768/matrix               15.484 Gelem/s
+  f32-l2sq/32x4096x768/matrix              11.620 Gelem/s
+  f32-cosine/32x4096x768/matrix            14.183 Gelem/s
+  f16-dot/32x4096x768/matrix               20.137 Gelem/s
+  bf16-dot/32x4096x768/matrix              19.767 Gelem/s
+  i8-dot/32x4096x768/matrix                57.734 Gelem/s
+  i8-cosine/32x4096x768/matrix             49.826 Gelem/s
+## pass 2 block 96KB load averages: 7.26 8.15 7.84
+  f32-dot/32x4096x768/matrix               22.620 Gelem/s
+  f32-l2sq/32x4096x768/matrix              20.358 Gelem/s
+  f32-cosine/32x4096x768/matrix            18.083 Gelem/s
+  f16-dot/32x4096x768/matrix               21.028 Gelem/s
+  bf16-dot/32x4096x768/matrix              20.779 Gelem/s
+  i8-dot/32x4096x768/matrix                83.601 Gelem/s
+  i8-cosine/32x4096x768/matrix             14.350 Gelem/s
+## pass 2 block 48KB load averages: 10.45 8.73 8.06
+  f32-dot/32x4096x768/matrix               22.165 Gelem/s
+  f32-l2sq/32x4096x768/matrix              21.183 Gelem/s
+  f32-cosine/32x4096x768/matrix            17.574 Gelem/s
+  f16-dot/32x4096x768/matrix               21.073 Gelem/s
+  bf16-dot/32x4096x768/matrix              20.328 Gelem/s
+  i8-dot/32x4096x768/matrix                89.142 Gelem/s
+  i8-cosine/32x4096x768/matrix             54.955 Gelem/s
+## pass 1 block 48KB load averages: 16.77 12.13 9.46
+  f32-dot/32x4096x768/matrix               23.604 Gelem/s
+  f32-l2sq/32x4096x768/matrix              21.962 Gelem/s
+  f32-cosine/32x4096x768/matrix            18.074 Gelem/s
+  f16-dot/32x4096x768/matrix               17.170 Gelem/s
+  bf16-dot/32x4096x768/matrix              21.262 Gelem/s
+  i8-dot/32x4096x768/matrix                91.155 Gelem/s
+  i8-cosine/32x4096x768/matrix             55.984 Gelem/s
+  bits-hamming/32x4096x128/matrix          40.297 Gelem/s
+## pass 1 block 32KB load averages: 16.82 12.60 9.71
+  f32-dot/32x4096x768/matrix               23.080 Gelem/s
+  f32-l2sq/32x4096x768/matrix              22.203 Gelem/s
+  f32-cosine/32x4096x768/matrix            17.176 Gelem/s
+  f16-dot/32x4096x768/matrix               20.500 Gelem/s
+  bf16-dot/32x4096x768/matrix              18.470 Gelem/s
+  i8-dot/32x4096x768/matrix                93.820 Gelem/s
+  i8-cosine/32x4096x768/matrix             54.304 Gelem/s
+  bits-hamming/32x4096x128/matrix          43.377 Gelem/s
+## pass 2 block 48KB load averages: 12.13 11.90 9.56
+  f32-dot/32x4096x768/matrix               22.958 Gelem/s
+  f32-l2sq/32x4096x768/matrix              14.086 Gelem/s
+  f32-cosine/32x4096x768/matrix            12.729 Gelem/s
+  f16-dot/32x4096x768/matrix               12.725 Gelem/s
+  bf16-dot/32x4096x768/matrix              8.3232 Gelem/s
+  i8-dot/32x4096x768/matrix                25.944 Gelem/s
+  i8-cosine/32x4096x768/matrix             46.628 Gelem/s
+  bits-hamming/32x4096x128/matrix          31.314 Gelem/s
+## pass 2 block 32KB load averages: 13.89 12.29 9.79
+  f32-dot/32x4096x768/matrix               23.346 Gelem/s
+  f32-l2sq/32x4096x768/matrix              16.961 Gelem/s
+  f32-cosine/32x4096x768/matrix            13.558 Gelem/s
+  f16-dot/32x4096x768/matrix               20.929 Gelem/s
+  bf16-dot/32x4096x768/matrix              20.934 Gelem/s
+  i8-dot/32x4096x768/matrix                78.027 Gelem/s
+  i8-cosine/32x4096x768/matrix             56.594 Gelem/s
+  bits-hamming/32x4096x128/matrix          40.221 Gelem/s

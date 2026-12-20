@@ -2,7 +2,7 @@
 
 SIMD distance kernels for embedding vectors, written in pure Rust, with Apple Silicon as the first target.
 
-`neondist` computes inner products, squared Euclidean distances, cosine distances and Hamming distances between vectors of `f32`, `f16`, `bf16`, `i8` and packed bits. Its NEON kernels are written by hand for AArch64 (Apple M-series, Graviton, Ampere), with AVX2 kernels for x86-64 and a scalar fallback everywhere else. The best kernel set is picked at run time. There is no C or C++ toolchain to install and no BLAS to link, and the same code builds both a Rust crate and a Python package.
+`neondist` computes inner products, squared Euclidean distances, cosine distances and Hamming distances between vectors of `f32`, `f16`, `bf16`, `i8` and packed bits, one pair at a time or between every row of one matrix and every row of another. Its NEON kernels are written by hand for AArch64 (Apple M-series, Graviton, Ampere), with AVX2 kernels for x86-64 and a scalar fallback everywhere else. The best kernel set is picked at run time. There is no C or C++ toolchain to install and no BLAS to link, and the same code builds both a Rust crate and a Python package.
 
 > **Status: 0.1, experimental.** The API may change. CI runs the full test suite on every backend on Linux and Windows x86-64 (`avx2`), Linux AArch64 and macOS on Apple Silicon (`neon-dotprod`), and fails when the expected backend is missing. Performance has been measured on Apple M1 only: the AVX2 kernels pass the tests but have not been benchmarked or tuned yet.
 
@@ -17,6 +17,8 @@ SIMD distance kernels for embedding vectors, written in pure Rust, with Apple Si
 | binary: hamming | ✓ | ✓ (`cnt`) | ✓ | ✓ (`vpshufb` popcount) |
 
 `neon-dotprod` needs the ARMv8.2 dot-product extension, which every Apple M-series chip has. `avx2` needs AVX2, FMA and F16C (Intel Haswell and AMD Zen or later).
+
+Every kernel also has an all-pairs form (`Kernels::*_matrix`, e.g. `dot_f32_matrix`) that compares every row of one matrix with every row of another. It shares each query's loads across four rows and keeps blocks of rows in the L1 cache, and every cell has the same bits as the pairwise kernel on that pair. On AVX2 the i8 and Hamming forms still call the pairwise kernels four times.
 
 ## Rust
 
@@ -36,9 +38,12 @@ let qa = vec![-3_i8; 1536];
 let qb = vec![7_i8; 1536];
 assert_eq!(neondist::dot_i8(&qa, &qb), -21 * 1536);
 
-// One query against many rows stored back to back.
+// Every query against every row, rows stored back to back: out[i * n + j].
+// Each cell has the same bits as l2sq_f32 on that pair, only faster.
+let queries = vec![0.1_f32; 768 * 4];
 let rows = vec![0.5_f32; 768 * 1000];
-let dists: Vec<f32> = rows.chunks_exact(768).map(|r| neondist::l2sq_f32(&a, r)).collect();
+let mut out = vec![0.0_f32; 4 * 1000];
+neondist::l2sq_f32_matrix(&queries, &rows, 768, &mut out);
 
 // Inspect or choose the backend.
 println!("{}", neondist::Kernels::best().name());       // e.g. "neon-dotprod"
@@ -69,7 +74,7 @@ d = neondist.cdist(q, y, metric="l2sq")   # (1, 100000) float32, all cores, GIL 
 neondist.backend()                         # 'neon-dotprod'
 ```
 
-`cdist` loops over pairs. That suits one or a few queries against many rows, where the scan is memory-bound. With many float32 queries a BLAS matrix product (`x @ y.T`) is much faster: on the M1, NumPy with Accelerate beat `cdist` 3x to 30x for 16 to 256 queries, while `cdist` was ahead for a single query ([measurements](docs/perf-log/2026-12-19_apple-m1_first-baseline/)). A blocked many-to-many kernel is on the roadmap.
+`cdist` runs the all-pairs kernels on all cores and returns, in every cell, the same bits as the pairwise function. On the M1, for squared Euclidean distance at 768 dimensions against 100,000 rows, it took 6.5 ms for one query and 12.5 ms for 16, against 9.4 ms and 13.8 ms for NumPy with Accelerate (`‖x‖² + ‖y‖² - 2·x·yᵀ`). For many float32 queries a BLAS matrix product is faster: 54.6 ms against 241.8 ms for 256 queries ([measurements](docs/perf-log/2026-12-20_apple-m1_matrix/)).
 
 `dot`, `l2sq` and `cosine` take float32, float16 or int8 arrays; `hamming` takes uint8 bit-packed arrays. Arrays are read in place without copying, so they must be C-contiguous. `cdist` returns float32, or int64 for int8 `dot`/`l2sq` and for `hamming`.
 
@@ -97,10 +102,24 @@ SimSIMD 6.5.16 runs a single FMA dependency chain in its NEON f32 kernels, while
 
 Against NumKong 7.8.7, SimSIMD's successor, neondist was faster in every kernel at 768 and 1536 dimensions in two runs, but those runs were on a heavily loaded M1, so only the ordering is reported until an idle run replaces them. Part of the f32 gap is a trade: NumKong accumulates f32 in f64. For f16, bf16, i8 and Hamming neondist was faster with equal or lower error, and its 64-bit integer results stay exact on vectors long enough to overflow NumKong's 32-bit ones ([measurements](docs/perf-log/2026-12-20_apple-m1_vs-numkong/)).
 
+The all-pairs kernels were timed on one thread against NumKong's packed-matrix kernels, at 768 dimensions (128 bytes for Hamming). The M1 was busy, so every candidate ran once per round, in rotating order, and the table gives the median of 25 rounds in Gelem/s. NumKong's one-time packing of the rows is not counted ([measurements](docs/perf-log/2026-12-20_apple-m1_matrix/)).
+
+| kernel | 1 query × 20,000 rows: neondist | NumKong | 32 queries × 4096 rows: neondist | NumKong |
+|---|---:|---:|---:|---:|
+| f32 dot | 10.3 | 3.7 | 16.4 | 7.4 |
+| f32 cosine | 9.0 | 3.7 | 16.3 | 9.5 |
+| f16 dot | 17.0 | 18.1 | 19.7 | 22.6 |
+| bf16 dot | 16.7 | 16.1 | 15.7 | 17.1 |
+| i8 dot | 44.6 | 49.1 | 81.5 | 86.0 |
+| Hamming | 30.1 | 28.2 | 41.9 | 40.1 |
+
+NumKong leads in f16 dot by 6 to 19%. It reported the FMLAL instruction, which multiplies f16 and accumulates in f32 in one step, and that probably explains its lead. In bf16 and i8 the two libraries are within 10% of each other in either direction, and in Hamming neondist leads by 5 to 9%. The f32 rows trade speed against accuracy, as above.
+
 Reproduce with:
 
 ```bash
 cargo bench -p neondist                                  # every backend, every kernel
+cargo run --release -p neondist-compare --example matrix_ab   # all-pairs against NumKong, interleaved rounds
 cargo bench -p neondist-compare --bench vs_simsimd       # against SimSIMD (builds its C code)
 cargo bench -p neondist-compare --bench vs_numkong       # against NumKong (builds its C code)
 cargo run --release -p neondist-compare --example accuracy   # rounding error and integer limits vs NumKong
@@ -146,11 +165,11 @@ cd fuzz && cargo +nightly fuzz run matrix -- -max_total_time=300
 
 ## Roadmap
 
-1. Benchmark and tune the AVX2 kernels on x86 hardware; add AVX-512 (VNNI for i8, VPOPCNTDQ for hamming).
-2. Close the open questions in the perf log: unrolling and load pairing on M1, f16 conversion cost, i8 throughput dips.
+1. Benchmark and tune the AVX2 kernels on x86 hardware, with four-row AVX2 kernels for i8 and Hamming; add AVX-512 (VNNI for i8, VPOPCNTDQ for hamming).
+2. f16 kernels with `FMLAL` where FEAT_FHM exists, and i8 tiles of several queries, for the all-pairs cases where NumKong leads.
 3. An f32 mode that accumulates in f64, to reach NumKong's accuracy on long vectors without its speed cost.
-4. One-to-many and many-to-many kernels that block for cache instead of looping over pairs.
-5. Compare against NumKong, FAISS and BLAS `sgemv` for the one-to-many case.
+4. Close the open questions in the perf log: unrolling and load pairing on M1, f16 conversion cost, i8 throughput dips, and why four row streams from DRAM are slower than two.
+5. Compare against FAISS and BLAS `sgemv` for the one-to-many case.
 6. Wheels for PyPI (maturin-action) and a crates.io release.
 7. SVE/SVE2 kernels (Graviton 3/4) and a `no_std` build with compile-time dispatch.
 

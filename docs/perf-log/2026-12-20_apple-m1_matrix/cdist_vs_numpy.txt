@@ -1,0 +1,7 @@
+$ python docs/perf-log/2026-12-19_apple-m1_first-baseline/cdist_vs_numpy.py
+# load before: 11:21  1 user, load averages: 5.78 9.73 9.14
+m=   1 n=100000 d=768  neondist.cdist     6.50 ms   numpy (GEMM, norms precomputed)     9.39 ms
+m=  16 n=100000 d=768  neondist.cdist    12.46 ms   numpy (GEMM, norms precomputed)    13.78 ms
+m= 256 n=100000 d=768  neondist.cdist   241.80 ms   numpy (GEMM, norms precomputed)    54.60 ms
+numpy 2.5.5 BLAS: accelerate
+# load after: 11:21  1 user, load averages: 7.00 9.92 9.21
