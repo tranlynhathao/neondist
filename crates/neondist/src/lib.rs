@@ -48,13 +48,17 @@ pub use half::{bf16, f16};
 /// Builds `1 - ab / (|a| |b|)` from the three accumulated sums.
 #[inline]
 pub(crate) fn cosine_from_parts(ab: f64, aa: f64, bb: f64) -> f32 {
+    // A NaN input makes `ab` NaN. Test it first: the zero-norm cases below
+    // would otherwise return 1 when the other vector is zero.
+    if ab.is_nan() || aa.is_nan() || bb.is_nan() {
+        return f32::NAN;
+    }
     if aa == 0.0 && bb == 0.0 {
         return 0.0;
     }
     if aa == 0.0 || bb == 0.0 {
         return 1.0;
     }
-    // `clamp` lets NaN through, so NaN inputs give a NaN distance.
     (1.0 - ab / (aa.sqrt() * bb.sqrt())).clamp(0.0, 2.0) as f32
 }
 

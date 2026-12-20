@@ -290,6 +290,16 @@ fn edge_cases() {
         nan[36] = f32::NAN;
         assert!(k.dot_f32(&nan, &one).is_nan(), "{} dot NaN", k.name());
         assert!(k.cosine_f32(&nan, &one).is_nan(), "{} cosine NaN", k.name());
+        // NaN wins over the zero-norm rules, also when a norm underflows to zero.
+        assert!(k.cosine_f32(&nan, &z).is_nan(), "{} NaN vs zero", k.name());
+        assert!(
+            k.cosine_f32(&[f32::NAN], &[1e-30]).is_nan(),
+            "{} NaN vs underflowing norm",
+            k.name()
+        );
+        let nan16 = [f16::NAN; 3];
+        let zero16 = [f16::ZERO; 3];
+        assert!(k.cosine_f16(&nan16, &zero16).is_nan(), "{}", k.name());
     }
 }
 
