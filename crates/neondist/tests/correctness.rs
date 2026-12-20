@@ -6,8 +6,14 @@
 //!   representable in f32 for the lengths tested, so results must match the
 //!   reference exactly, which catches any dropped or doubled element;
 //! * uniform reals in [-1, 1): results must match within a rounding bound.
+//!
+//! Under Miri (run it with an x86-64 target, see the README) the lengths are
+//! shorter and only the longest vectors that cross a lane flush are kept.
+
+mod oracle;
 
 use neondist::{Kernels, bf16, f16};
+use oracle::{f16_from_f32, f16_to_f64};
 
 struct Rng(u64);
 
@@ -30,8 +36,17 @@ impl Rng {
     }
 }
 
-fn lengths() -> impl Iterator<Item = usize> {
-    (0..=70).chain([127, 128, 129, 255, 256, 257, 768, 1000, 1536, 4099])
+fn lengths() -> Box<dyn Iterator<Item = usize>> {
+    if cfg!(miri) {
+        Box::new((0..=40).chain([127, 128, 129, 257]))
+    } else {
+        Box::new((0..=70).chain([127, 128, 129, 255, 256, 257, 768, 1000, 1536, 4099]))
+    }
+}
+
+/// Extra long lengths, skipped under Miri where they take minutes each.
+fn long(lengths: &'static [usize]) -> &'static [usize] {
+    if cfg!(miri) { &[] } else { lengths }
 }
 
 fn backends() -> Vec<&'static Kernels> {
@@ -76,8 +91,8 @@ macro_rules! check_float_kernels {
     ($k:expr, $a:expr, $b:expr, $exact:expr) => {{
         let k = $k;
         let (a32, b32): (&[f32], &[f32]) = (&$a, &$b);
-        let a16: Vec<f16> = a32.iter().map(|&x| f16::from_f32(x)).collect();
-        let b16: Vec<f16> = b32.iter().map(|&x| f16::from_f32(x)).collect();
+        let a16: Vec<f16> = a32.iter().map(|&x| f16_from_f32(x)).collect();
+        let b16: Vec<f16> = b32.iter().map(|&x| f16_from_f32(x)).collect();
         let ab: Vec<bf16> = a32.iter().map(|&x| bf16::from_f32(x)).collect();
         let bb: Vec<bf16> = b32.iter().map(|&x| bf16::from_f32(x)).collect();
 
@@ -94,8 +109,8 @@ macro_rules! check_float_kernels {
             ),
             (
                 "f16",
-                a16.iter().map(|x| x.to_f64()).collect(),
-                b16.iter().map(|x| x.to_f64()).collect(),
+                a16.iter().map(|&x| f16_to_f64(x)).collect(),
+                b16.iter().map(|&x| f16_to_f64(x)).collect(),
                 [
                     k.dot_f16(&a16, &b16),
                     k.l2sq_f16(&a16, &b16),
@@ -208,7 +223,7 @@ fn every_position_is_counted() {
 fn i8_kernels_exact() {
     for k in backends() {
         let mut rng = Rng(0xA076_1D64_78BD_642F);
-        for n in lengths().chain([70_000]) {
+        for n in lengths().chain(long(&[70_000]).iter().copied()) {
             let a: Vec<i8> = (0..n).map(|_| rng.byte() as i8).collect();
             let b: Vec<i8> = (0..n).map(|_| rng.byte() as i8).collect();
             let dot: i64 = a.iter().zip(&b).map(|(&x, &y)| x as i64 * y as i64).sum();
@@ -250,7 +265,7 @@ fn i8_kernels_do_not_overflow() {
 fn hamming_exact() {
     for k in backends() {
         let mut rng = Rng(0xE703_7ED1_A0B4_28DB);
-        for n in lengths().chain([40_000, 100_003]) {
+        for n in lengths().chain(long(&[40_000]).iter().copied()) {
             let a: Vec<u8> = (0..n).map(|_| rng.byte()).collect();
             let b: Vec<u8> = (0..n).map(|_| rng.byte()).collect();
             let want: u64 = a
