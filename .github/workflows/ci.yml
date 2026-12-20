@@ -42,6 +42,67 @@ jobs:
       - name: Benches and examples compile
         run: cargo bench -p neondist --no-run && cargo build --release --examples
 
+  # Undefined behaviour in the unsafe kernels (out-of-bounds or misaligned
+  # reads, invalid values). Miri interprets the scalar and AVX2 code; it cannot
+  # run NEON intrinsics, which the sanitizer and fuzz jobs cover instead.
+  miri:
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: -Ctarget-feature=+avx2,+fma,+f16c
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri, rust-src
+      # --tests: doctests are built without RUSTFLAGS, so Miri would see the
+      # AVX2 kernels called from a binary that lacks those target features.
+      - run: cargo +nightly miri test -p neondist --target x86_64-unknown-linux-gnu --tests
+
+  # AddressSanitizer: a kernel that reads past the end of an input fails here,
+  # where a normal run reads neighbouring heap memory without noticing.
+  asan:
+    name: asan (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, backend: avx2 }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, backend: neon-dotprod }
+    runs-on: ${{ matrix.os }}
+    env:
+      RUSTFLAGS: -Zsanitizer=address
+      NEONDIST_REQUIRE_BACKEND: ${{ matrix.backend }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+      - run: cargo +nightly test -Zbuild-std -p neondist --target ${{ matrix.target }} --release --tests
+
+  # Coverage-guided fuzzing of every kernel against the rules in
+  # crates/neondist/tests/oracle, built with AddressSanitizer.
+  fuzz:
+    name: fuzz (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+      - run: cargo install cargo-fuzz --locked
+      - run: cargo +nightly fuzz run kernels -- -max_total_time=120
+        working-directory: fuzz
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: fuzz-artifacts-${{ matrix.os }}
+          path: fuzz/artifacts
+
   # Confirms the comparison benchmark builds and that SimSIMD dispatches to SIMD.
   compare:
     runs-on: macos-latest

@@ -113,6 +113,7 @@ cargo run --release --example throughput                 # GB/s from L1 to DRAM
 crates/neondist/        the library: src/{dispatch,scalar,aarch64,x86_64}.rs, tests, benches, examples
 crates/neondist-py/     PyO3 + maturin bindings, Python tests and type stubs
 crates/compare/         benchmarks against other libraries (not published)
+fuzz/                   cargo-fuzz target that checks every kernel on arbitrary bytes
 docs/perf-log/          dated measurement sessions with raw outputs
 ```
 
@@ -125,6 +126,22 @@ cargo clippy --target x86_64-apple-darwin -p neondist --all-targets   # type-che
 ```
 
 The tests run every kernel of every available backend against an `f64`/`i64` reference, including exact checks on integer-valued data and overflow checks on 200,000-element `i8` vectors. CI sets `NEONDIST_REQUIRE_BACKEND` so that a runner missing the expected SIMD backend fails instead of quietly testing scalar code.
+
+The `unsafe` SIMD code is checked four more ways, all in CI:
+
+* **Differential tests** (`tests/differential.rs`) run random cases with random lengths, unaligned starts, aliased inputs and special values (NaN, infinities, signed zeros, subnormals, products that overflow). The rules in `tests/oracle/` say what each result must be in any summation order: exact for integers, within a rounding bound for floats when nothing can overflow, and the forced NaN or infinity otherwise.
+* **Miri** interprets the scalar and AVX2 kernels and reports any out-of-bounds read or other undefined behaviour. It cannot run NEON intrinsics or the inline assembly that `half` uses for f16 on AArch64, so it runs with an x86-64 target, which also works from a Mac.
+* **AddressSanitizer** runs the test suite on x86-64 and AArch64 Linux, so a read one element past an input fails.
+* **Fuzzing** (`fuzz/`) feeds arbitrary bytes through the same rules under AddressSanitizer, with each input at the end of its own allocation.
+
+```bash
+NEONDIST_DIFF_ITERS=1000000 cargo test --release --test differential     # longer random run
+RUSTFLAGS="-Ctarget-feature=+avx2,+fma,+f16c" \
+  cargo +nightly miri test -p neondist --target x86_64-apple-darwin --tests   # Miri on the AVX2 kernels, also from a Mac
+RUSTFLAGS=-Zsanitizer=address \
+  cargo +nightly test -Zbuild-std -p neondist --target aarch64-apple-darwin --release --tests
+cd fuzz && cargo +nightly fuzz run kernels -- -max_total_time=300         # needs `cargo install cargo-fuzz`
+```
 
 ## Roadmap
 
