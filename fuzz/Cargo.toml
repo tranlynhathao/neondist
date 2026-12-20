@@ -18,5 +18,12 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "matrix"
+path = "fuzz_targets/matrix.rs"
+test = false
+doc = false
+bench = false
+
 # Kept out of the main workspace: it needs nightly and libFuzzer.
 [workspace]
