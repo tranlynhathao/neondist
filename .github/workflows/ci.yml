@@ -105,7 +105,8 @@ jobs:
           name: fuzz-artifacts-${{ matrix.os }}
           path: fuzz/artifacts
 
-  # Confirms the comparison benchmark builds and that SimSIMD dispatches to SIMD.
+  # Confirms the comparison benchmarks build, that SimSIMD and NumKong
+  # dispatch to SIMD, and that the all-pairs results agree with NumKong's.
   compare:
     runs-on: macos-latest
     steps:
@@ -114,6 +115,7 @@ jobs:
       - run: cargo test --release -p neondist-compare -- --nocapture
       - run: cargo bench -p neondist-compare --no-run
       - run: cargo run --release -p neondist-compare --example accuracy
+      - run: cargo bench -p neondist-compare --bench matrix_vs_numkong -- --test
 
   python:
     name: python (${{ matrix.os }}, ${{ matrix.python }})

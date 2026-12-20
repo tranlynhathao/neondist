@@ -19,3 +19,7 @@ harness = false
 [[bench]]
 name = "vs_numkong"
 harness = false
+
+[[bench]]
+name = "matrix_vs_numkong"
+harness = false
